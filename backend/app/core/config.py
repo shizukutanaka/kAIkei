@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # （パス間違いで API の応答が画面に化ける事故を防ぐため）。
     WEB_DIR: str = ""
 
+    # 書き出し共通の仕訳ルール表（CSV）の置き場所。freee・弥生・マネーフォワード
+    # の全書き出しが同じ表を参照する。未設定、またはファイルが無い場合は
+    # 表なし（仕訳側の科目名・税区分で書き出す）として扱う。
+    JOURNAL_RULE_TABLE_PATH: str = ""
+
     # Application
     APP_NAME: str = "kAIkei"
     APP_VERSION: str = "0.1.0"
