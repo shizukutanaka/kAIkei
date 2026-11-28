@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -120,24 +120,105 @@ async def create_journal(
     return header
 
 
+def _ilike_pattern(keyword: str) -> str:
+    """ILIKE の部分一致パターン。利用者入力の % / _ はワイルドカードとして
+    解釈させない（検索語そのものに含まれる文字として扱う）。"""
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _journal_search_conditions(
+    *,
+    date_from: date | None,
+    date_to: date | None,
+    amount_min: Decimal | None,
+    amount_max: Decimal | None,
+    counterparty: str | None,
+) -> list:
+    """優良な電子帳簿の検索要件（電帳法施行規則5条5項ハ）に対応する絞り込み条件。
+
+    取引年月日・取引金額・取引先を条件にでき、日付と金額は範囲指定ができ、
+    複数条件は AND で組み合わせる。金額と取引先は明細行が持つ値なので、
+    ヘッダへの相関 EXISTS で判定する（取引先名は銀行取込時に摘要・明細摘要へ
+    記録されるため、摘要の部分一致で引く）。
+    """
+    conditions: list = []
+    if date_from is not None:
+        conditions.append(JournalHeader.transaction_date >= date_from)
+    if date_to is not None:
+        conditions.append(JournalHeader.transaction_date <= date_to)
+
+    line_conditions = [
+        JournalLine.journal_header_id == JournalHeader.journal_header_id,
+        JournalLine.is_deleted == False,  # noqa: E712
+    ]
+    line_scoped = False
+    if amount_min is not None:
+        line_conditions.append(JournalLine.amount >= amount_min)
+        line_scoped = True
+    if amount_max is not None:
+        line_conditions.append(JournalLine.amount <= amount_max)
+        line_scoped = True
+    if line_scoped:
+        conditions.append(exists(select(1).where(*line_conditions)))
+
+    if counterparty:
+        pattern = _ilike_pattern(counterparty)
+        conditions.append(
+            or_(
+                JournalHeader.summary.ilike(pattern, escape="\\"),
+                exists(
+                    select(1).where(
+                        JournalLine.journal_header_id == JournalHeader.journal_header_id,
+                        JournalLine.is_deleted == False,  # noqa: E712
+                        JournalLine.description.ilike(pattern, escape="\\"),
+                    )
+                ),
+            )
+        )
+    return conditions
+
+
 @router.get("", response_model=JournalListResponse)
 async def list_journals(
     company_id: Annotated[UUID, Depends(verified_company_id)],
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     approval_status: str | None = Query(None, description="Filter by approval status"),
+    date_from: date | None = Query(None, description="取引年月日の下限（含む）"),
+    date_to: date | None = Query(None, description="取引年月日の上限（含む）"),
+    amount_min: Decimal | None = Query(None, ge=0, description="明細金額の下限（含む）"),
+    amount_max: Decimal | None = Query(None, ge=0, description="明細金額の上限（含む）"),
+    counterparty: str | None = Query(None, description="取引先（摘要・明細摘要の部分一致）"),
     current_user: CurrentUser = Depends(require_permission(Permission.JOURNAL_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> JournalListResponse:
-    """List journals for a company with pagination and optional status filter."""
+    """List journals for a company with pagination and optional status filter.
+
+    検索条件（取引年月日・金額・取引先、範囲指定、組合せ）は優良な電子帳簿の
+    検索要件に対応する。条件はすべて任意で、指定したものだけが AND で効く。
+    """
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise HTTPException(status_code=400, detail="date_from must not be after date_to")
+    if amount_min is not None and amount_max is not None and amount_min > amount_max:
+        raise HTTPException(status_code=400, detail="amount_min must not exceed amount_max")
+
+    conditions = _journal_search_conditions(
+        date_from=date_from,
+        date_to=date_to,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        counterparty=counterparty,
+    )
+    if approval_status:
+        conditions.append(JournalHeader.approval_status == approval_status)
+
     offset = (page - 1) * page_size
     query = (
         select(JournalHeader)
         .options(selectinload(JournalHeader.lines))
-        .where(JournalHeader.company_id == company_id, JournalHeader.is_deleted == False)  # noqa: E712
+        .where(JournalHeader.company_id == company_id, JournalHeader.is_deleted == False, *conditions)  # noqa: E712
     )
-    if approval_status:
-        query = query.where(JournalHeader.approval_status == approval_status)
     query = query.order_by(JournalHeader.transaction_date.desc(), JournalHeader.created_at.desc())
     result = await db.execute(query.offset(offset).limit(page_size))
     items = result.scalars().all()
@@ -145,10 +226,8 @@ async def list_journals(
     count_query = (
         select(func.count())
         .select_from(JournalHeader)
-        .where(JournalHeader.company_id == company_id, JournalHeader.is_deleted == False)  # noqa: E712
+        .where(JournalHeader.company_id == company_id, JournalHeader.is_deleted == False, *conditions)  # noqa: E712
     )
-    if approval_status:
-        count_query = count_query.where(JournalHeader.approval_status == approval_status)
     count_result = await db.execute(count_query)
     total = count_result.scalar() or 0
 
