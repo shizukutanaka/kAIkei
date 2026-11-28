@@ -11,7 +11,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.csv_export import csv_document
+from app.core.csv_export import csv_document, csv_line
 from app.core.database import get_db
 from app.core.deps import CurrentUser, require_permission, verified_company_id
 from app.core.rbac import Permission
@@ -27,8 +27,16 @@ from app.schemas.schemas import (
 )
 from app.services.approval_service import ApprovalWorkflowService
 from app.services.event_journal import EventJournalService
-from app.services.journal_export import ExportJournal, ExportLine, build_yayoi_csv
+from app.services.journal_export import (
+    ExportJournal,
+    ExportLine,
+    build_freee_rows,
+    build_moneyforward_rows,
+    build_yayoi_rows,
+    validate_export_rows,
+)
 from app.services.journal_numbering import insert_with_number
+from app.services.journal_rule_table import JournalRuleTable, load_rule_table
 from app.services.validation_engine import ValidationEngine, ValidationError
 
 router = APIRouter()
@@ -518,20 +526,13 @@ async def export_journals_csv(
     )
 
 
-@router.get("/export/yayoi")
-async def export_journals_yayoi(
-    company_id: Annotated[UUID, Depends(verified_company_id)],
-    start_date: date = Query(..., description="開始日"),
-    end_date: date = Query(..., description="終了日"),
-    current_user: CurrentUser = Depends(require_permission(Permission.JOURNAL_READ)),
-    db: AsyncSession = Depends(get_db),
-) -> Response:
-    """仕訳を弥生会計の取り込み形式（25項目・Shift_JIS）で出力する。
-
-    形式は弥生公式「仕訳データの項目と記述形式」に従う。税区分は、仕訳明細に
-    税ルールが付いていればその名称、無ければ「対象外」を出す。弥生側で科目名や
-    税区分が登録と一致しない場合は、弥生のマッチング画面で対応付けできる。
-    """
+async def _collect_export_journals(
+    db: AsyncSession,
+    company_id: UUID,
+    start_date: date,
+    end_date: date,
+) -> list[ExportJournal]:
+    """書き出し用の仕訳を期間で集める（全形式共通の収集処理）。"""
     result = await db.execute(
         select(JournalHeader, JournalLine, Account, SubAccount, TaxRule)
         .join(JournalLine, JournalHeader.journal_header_id == JournalLine.journal_header_id)
@@ -557,6 +558,7 @@ async def export_journals_yayoi(
                 transaction_date=header.transaction_date,
                 summary=header.summary or "",
                 lines=[],
+                journal_number=header.journal_number or "",
             )
             order.append(header.journal_header_id)
         journals[header.journal_header_id].lines.append(
@@ -568,10 +570,37 @@ async def export_journals_yayoi(
                 tax_amount=line.tax_amount,
                 tax_category=tax_rule.tax_name if tax_rule else "対象外",
                 description=line.description or "",
+                account_code=account.account_code,
             )
         )
+    return [journals[key] for key in order]
 
-    csv_text = build_yayoi_csv([journals[key] for key in order])
+
+def _export_rules() -> JournalRuleTable | None:
+    """書き出し共通のルール表を読む（設定が無ければ表なし）。"""
+    from app.core.config import settings
+
+    return load_rule_table(settings.JOURNAL_RULE_TABLE_PATH or None)
+
+
+@router.get("/export/yayoi")
+async def export_journals_yayoi(
+    company_id: Annotated[UUID, Depends(verified_company_id)],
+    start_date: date = Query(..., description="開始日"),
+    end_date: date = Query(..., description="終了日"),
+    current_user: CurrentUser = Depends(require_permission(Permission.JOURNAL_READ)),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """仕訳を弥生会計の取り込み形式（25項目・Shift_JIS）で出力する。
+
+    形式は弥生公式「仕訳データの項目と記述形式」に従う。税区分は、仕訳明細に
+    税ルールが付いていればその名称、無ければ「対象外」を出す。弥生側で科目名や
+    税区分が登録と一致しない場合は、弥生のマッチング画面で対応付けできる。
+    """
+    journals = await _collect_export_journals(db, company_id, start_date, end_date)
+    rows = build_yayoi_rows(journals, _export_rules())
+    validate_export_rows("yayoi", rows)
+    csv_text = "\r\n".join(csv_line(row) for row in rows)
     # 弥生会計の取り込みは Shift_JIS が前提。収まらない文字は弥生側の
     # マッチングで気付けるよう、金額・日付（ASCII範囲）は壊れない。
     payload = csv_text.encode("cp932", errors="replace")
@@ -580,6 +609,46 @@ async def export_journals_yayoi(
         media_type="text/csv; charset=shift_jis",
         headers={"Content-Disposition": "attachment; filename=journals_yayoi.csv"},
     )
+
+
+@router.get("/export/freee", response_class=PlainTextResponse)
+async def export_journals_freee(
+    company_id: Annotated[UUID, Depends(verified_company_id)],
+    start_date: date = Query(..., description="開始日"),
+    end_date: date = Query(..., description="終了日"),
+    current_user: CurrentUser = Depends(require_permission(Permission.JOURNAL_READ)),
+    db: AsyncSession = Depends(get_db),
+) -> str:
+    """仕訳を freee の仕訳帳インポート形式（12列）で出力する。
+
+    科目名・税区分の対応付けは弥生・マネーフォワードと共通のルール表
+    （JOURNAL_RULE_TABLE_PATH）を参照する。書き出しは変換のみで、
+    仕訳やルールそのものは変更しない。
+    """
+    journals = await _collect_export_journals(db, company_id, start_date, end_date)
+    rows = build_freee_rows(journals, _export_rules())
+    validate_export_rows("freee", rows)
+    return "\r\n".join(csv_line(row) for row in rows)
+
+
+@router.get("/export/moneyforward", response_class=PlainTextResponse)
+async def export_journals_moneyforward(
+    company_id: Annotated[UUID, Depends(verified_company_id)],
+    start_date: date = Query(..., description="開始日"),
+    end_date: date = Query(..., description="終了日"),
+    current_user: CurrentUser = Depends(require_permission(Permission.JOURNAL_READ)),
+    db: AsyncSession = Depends(get_db),
+) -> str:
+    """仕訳をマネーフォワードの仕訳インポート形式（27列）で出力する。
+
+    科目名・税区分の対応付けは freee・弥生と共通のルール表
+    （JOURNAL_RULE_TABLE_PATH）を参照する。書き出しは変換のみで、
+    仕訳やルールそのものは変更しない。
+    """
+    journals = await _collect_export_journals(db, company_id, start_date, end_date)
+    rows = build_moneyforward_rows(journals, _export_rules())
+    validate_export_rows("moneyforward", rows)
+    return "\r\n".join(csv_line(row) for row in rows)
 
 
 # ---------------------------------------------------------------------------
