@@ -130,8 +130,10 @@ def is_unsafe_ip(ip_str: str) -> bool:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return True  # パースできないものは安全側に倒し危険扱いとする
+    # Pythonのis_privateはRFC 6598の共有アドレス空間(100.64.0.0/10)を含まないため明示する。
     return (
-        ip.is_private
+        ip in ipaddress.ip_network("100.64.0.0/10")
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast

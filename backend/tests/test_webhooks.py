@@ -166,6 +166,11 @@ class TestIsUnsafeIp:
     def test_unparseable_treated_as_unsafe(self):
         assert is_unsafe_ip("not-an-ip") is True
 
+    def test_cgnat_shared_address_space_unsafe(self):
+        assert is_unsafe_ip("100.64.0.1") is True
+        assert is_unsafe_ip("100.127.255.254") is True
+        assert is_unsafe_ip("100.128.0.1") is False
+
 
 class TestValidateWebhookUrlScheme:
     def test_http_and_https_allowed(self):
