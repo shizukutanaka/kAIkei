@@ -6,7 +6,7 @@ import pytest
 from app.models.models import Account, JournalHeader, JournalLine
 from app.services import audit_detection
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def _seed_high_amount_journal(db_session, company_id, user_id):

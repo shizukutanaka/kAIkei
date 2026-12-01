@@ -10,13 +10,12 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
-from app.core.passwords import hash_password
 from app.models.models import Budget, Company, Tenant, User
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     """共有の `api_client`（conftest.py）を使う。
 
@@ -25,7 +24,7 @@ async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def tenants(db_session):
     """2テナント（会社1社・管理者1名ずつ）と、それぞれの予算を用意する。"""
     from app.core.security import create_access_token
@@ -47,7 +46,7 @@ async def tenants(db_session):
         user = User(
             tenant_id=tenant.tenant_id,
             email=f"{code.lower()}-{uuid4().hex[:6]}@example.com",
-            password_hash=hash_password("password-for-test"),
+            password_hash="x",
             display_name=f"Admin {code}",
             role="admin",
             is_active=True,

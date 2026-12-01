@@ -15,15 +15,15 @@ import pytest_asyncio
 
 from app.models.models import Company, Tenant, User
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def tenants(db_session):
     """管理者と、権限の無い利用者を持つ2テナント。"""
     from app.core.security import create_access_token

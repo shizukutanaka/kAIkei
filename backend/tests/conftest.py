@@ -10,6 +10,7 @@ pure-logic suite still runs with no database.
 import asyncio
 import os
 import pathlib
+from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
@@ -114,25 +115,29 @@ def _schema():
     asyncio.run(_teardown())
 
 
-@pytest_asyncio.fixture
-async def db_session():
+@pytest_asyncio.fixture(loop_scope="module")
+async def db_session(module_db_connection):
     """A per-test AsyncSession wrapped in an outer transaction that is rolled
     back after each test. join_transaction_mode='create_savepoint' lets the
-    code-under-test call commit() without escaping the test's isolation."""
-    engine = create_async_engine(TEST_DATABASE_URL)
-    conn = await engine.connect()
-    trans = await conn.begin()
-    session = AsyncSession(bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint")
+    code-under-test call commit() without escaping the test's isolation.
+
+    PostgreSQLへの接続自体はmodule内で共有し、テストごとのengine/connect
+    往復を省く。分離は従来どおり各テストの外側transactionのrollbackで行う。
+    """
+    trans = await module_db_connection.begin()
+    session = AsyncSession(
+        bind=module_db_connection,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
     try:
         yield session
     finally:
         await session.close()
         await trans.rollback()
-        await conn.close()
-        await engine.dispose()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def seed_company(db_session):
     """Insert a Tenant + Company + User and return their ids for FK use."""
     from app.models.models import Company, Tenant, User
@@ -162,7 +167,42 @@ async def seed_company(db_session):
     }
 
 
-@pytest_asyncio.fixture
+def _patch_api_test_runtime(db_session, monkeypatch):
+    from app.middleware import audit_log, idempotency, ip_restriction
+
+    @asynccontextmanager
+    async def _test_session():
+        yield db_session
+
+    for module in (audit_log, idempotency, ip_restriction):
+        monkeypatch.setattr(module, "async_session_factory", _test_session)
+
+    from app.middleware.rate_limit import RateLimitMiddleware
+
+    async def _passthrough(self, request, call_next):
+        return await call_next(request)
+
+    monkeypatch.setattr(RateLimitMiddleware, "dispatch", _passthrough)
+
+
+@asynccontextmanager
+async def api_client_for_session(db_session, monkeypatch):
+    import httpx
+    from httpx import ASGITransport
+
+    from app.core.database import get_db
+    from app.main import app
+
+    _patch_api_test_runtime(db_session, monkeypatch)
+    app.dependency_overrides[get_db] = lambda: db_session
+    try:
+        async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture(loop_scope="module")
 async def api_client(db_session, monkeypatch):
     """アプリ全体をASGI経由で叩くクライアント。
 
@@ -176,33 +216,77 @@ async def api_client(db_session, monkeypatch):
        大量に叩くことになり、後から動くテストだけが 429 で落ちる（順序依存）。
        テストごとにカウンタを空にする。
     """
-    import contextlib
-
-    import httpx
-    from httpx import ASGITransport
-
-    from app.core.database import get_db
-    from app.main import app
-    from app.middleware import audit_log, idempotency, ip_restriction
-
-    @contextlib.asynccontextmanager
-    async def _test_session():
-        # セッションの close はテスト側が管理するので、ここでは呼ばない。
-        yield db_session
-
-    for module in (audit_log, idempotency, ip_restriction):
-        monkeypatch.setattr(module, "async_session_factory", _test_session)
-
-    # 上限はミドルウェアのインスタンスに保持されるため、クラス属性を書き換えても
-    # 効かない。dispatch を素通しにして、スイート全体での積み上がりを断つ。
-    from app.middleware.rate_limit import RateLimitMiddleware
-
-    async def _passthrough(self, request, call_next):
-        return await call_next(request)
-
-    monkeypatch.setattr(RateLimitMiddleware, "dispatch", _passthrough)
-
-    app.dependency_overrides[get_db] = lambda: db_session
-    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with api_client_for_session(db_session, monkeypatch) as client:
         yield client
-    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def module_db_connection():
+    """モジュール内で共有する接続。各テストの transaction は個別に巻き戻す。"""
+    engine = create_async_engine(TEST_DATABASE_URL)
+    conn = await engine.connect()
+    try:
+        yield conn
+    finally:
+        await conn.close()
+        await engine.dispose()
+
+
+@asynccontextmanager
+async def module_seed_session(module_db_connection):
+    """モジュール用データを1回だけ入れて commit するセッション。
+
+    各テストはこの既存データを参照するだけにし、テスト内で書いた行は
+    個別 transaction で巻き戻す。モジュール用データ自体は
+    `cleanup_module_seed` で後片付けする。
+    """
+    session = AsyncSession(bind=module_db_connection, expire_on_commit=False)
+    try:
+        yield session
+        await session.commit()
+    finally:
+        await session.close()
+
+
+async def cleanup_module_seed(module_db_connection, tenant_ids):
+    """モジュール共有データを削除する。
+
+    共有するのはテナント・会社・ユーザー・科目・仕訳の fixture だけなので、
+    参照される側から順に消す。テスト内で書かれた行は各 transaction で
+    巻き戻っているはずであり、ここで残っていれば削除に失敗させて気付ける
+    ようにする。
+    """
+    from sqlalchemy import delete, select
+
+    from app.models.models import (
+        Account,
+        Company,
+        JournalHeader,
+        JournalLine,
+        Tenant,
+        User,
+    )
+
+    session = AsyncSession(bind=module_db_connection, expire_on_commit=False)
+    try:
+        company_ids = (
+            await session.execute(
+                select(Company.company_id).where(Company.tenant_id.in_(tenant_ids))
+            )
+        ).scalars().all()
+        header_ids = (
+            await session.execute(
+                select(JournalHeader.journal_header_id).where(JournalHeader.company_id.in_(company_ids))
+            )
+        ).scalars().all()
+        if header_ids:
+            await session.execute(delete(JournalLine).where(JournalLine.journal_header_id.in_(header_ids)))
+        if company_ids:
+            await session.execute(delete(JournalHeader).where(JournalHeader.company_id.in_(company_ids)))
+            await session.execute(delete(Account).where(Account.company_id.in_(company_ids)))
+            await session.execute(delete(Company).where(Company.tenant_id.in_(tenant_ids)))
+        await session.execute(delete(User).where(User.tenant_id.in_(tenant_ids)))
+        await session.execute(delete(Tenant).where(Tenant.tenant_id.in_(tenant_ids)))
+        await session.commit()
+    finally:
+        await session.close()

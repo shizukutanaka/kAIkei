@@ -15,6 +15,7 @@ DBへ直接INSERTするテストばかりでHTTP経路を通していなかっ�
 import inspect
 import pathlib
 import re
+from functools import cache
 
 import pytest
 from fastapi.routing import APIRoute
@@ -76,6 +77,7 @@ def _loads_eagerly(source: str) -> bool:
     return False
 
 
+@cache
 def _service_method_source(service_name: str, method: str) -> str | None:
     """`app/services` から該当メソッドのソースを探す。"""
     services = pathlib.Path(__file__).resolve().parents[1] / "app" / "services"

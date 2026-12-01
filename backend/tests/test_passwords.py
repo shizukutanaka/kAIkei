@@ -34,57 +34,73 @@ def _legacy_bcrypt_hash(password: str) -> str:
         return CryptContext(schemes=["bcrypt"], deprecated="auto").hash(password)
 
 
+_SHARED_HASHES: dict[str, str] = {}
+_SHARED_LEGACY_HASHES: dict[str, str] = {}
+
+
+def _shared_hash(password: str) -> str:
+    if password not in _SHARED_HASHES:
+        _SHARED_HASHES[password] = hash_password(password)
+    return _SHARED_HASHES[password]
+
+
+def _shared_legacy_hash(password: str) -> str:
+    if password not in _SHARED_LEGACY_HASHES:
+        _SHARED_LEGACY_HASHES[password] = _legacy_bcrypt_hash(password)
+    return _SHARED_LEGACY_HASHES[password]
+
+
 class TestLongPassword:
     def test_japanese_passphrase_exceeding_72_bytes_roundtrips(self):
         password = LONG_JP_BASE + "AAAAAAAAAA"
         assert len(password.encode("utf-8")) > 72
-        assert verify_password(password, hash_password(password)) is True
+        assert verify_password(password, _shared_hash(password)) is True
 
     def test_passwords_sharing_first_72_bytes_are_distinguished(self):
         """切り捨てが起きていれば別パスワードで認証が通ってしまう（回帰防止）。"""
         a = LONG_JP_BASE + "AAAAAAAAAA"
         b = LONG_JP_BASE + "BBBBBBBBBB"
         assert a.encode("utf-8")[:72] == b.encode("utf-8")[:72]
-        hashed = hash_password(a)
+        hashed = _shared_hash(a)
         assert verify_password(a, hashed) is True
         assert verify_password(b, hashed) is False
 
     def test_very_long_ascii_password(self):
         password = "x" * 200
-        assert verify_password(password, hash_password(password)) is True
+        assert verify_password(password, _shared_hash(password)) is True
 
 
 class TestBasicBehaviour:
     def test_short_password_roundtrip(self):
-        assert verify_password("s3cret-pw", hash_password("s3cret-pw")) is True
+        assert verify_password("s3cret-pw", _shared_hash("s3cret-pw")) is True
 
     def test_wrong_password_rejected(self):
-        assert verify_password("wrong-pw", hash_password("s3cret-pw")) is False
+        assert verify_password("wrong-pw", _shared_hash("s3cret-pw")) is False
 
     def test_hashes_are_salted(self):
         assert hash_password("same-pw") != hash_password("same-pw")
 
     def test_new_hashes_use_bcrypt_sha256(self):
-        assert hash_password("any-pw").startswith("$bcrypt-sha256$")
+        assert _shared_hash("any-pw").startswith("$bcrypt-sha256$")
 
     def test_new_hash_does_not_need_rehash(self):
-        assert needs_rehash(hash_password("any-pw")) is False
+        assert needs_rehash(_shared_hash("any-pw")) is False
 
 
 class TestLegacyCompatibility:
     def test_legacy_bcrypt_hash_still_verifies(self):
         """既存ユーザーのハッシュを無効化しないこと（DB移行なしでの移行）。"""
-        legacy = _legacy_bcrypt_hash("legacy-pw")
+        legacy = _shared_legacy_hash("legacy-pw")
         assert legacy.startswith("$2")
         assert verify_password("legacy-pw", legacy) is True
         assert verify_password("other-pw", legacy) is False
 
     def test_legacy_hash_is_flagged_for_rehash(self):
-        assert needs_rehash(_legacy_bcrypt_hash("legacy-pw")) is True
+        assert needs_rehash(_shared_legacy_hash("legacy-pw")) is True
 
     def test_rehash_upgrades_scheme_and_still_verifies(self):
         """ログイン時の透過的な再ハッシュ相当の流れ。"""
-        legacy = _legacy_bcrypt_hash("legacy-pw")
+        legacy = _shared_legacy_hash("legacy-pw")
         assert needs_rehash(legacy) is True
         upgraded = hash_password("legacy-pw")  # 平文が手元にある瞬間に再ハッシュ
         assert upgraded.startswith("$bcrypt-sha256$")
@@ -94,7 +110,7 @@ class TestLegacyCompatibility:
 
 @pytest.mark.parametrize("password", ["", "a", "ぁ" * 100])
 def test_edge_case_inputs_roundtrip(password):
-    assert verify_password(password, hash_password(password)) is True
+    assert verify_password(password, _shared_hash(password)) is True
 
 
 class TestLoginTimingOracle:

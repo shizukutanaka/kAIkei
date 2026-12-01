@@ -28,7 +28,7 @@ from tests.test_journal_lifecycle_db import (  # noqa: F401 -- fixtures
     books,
 )
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 AMOUNT = "110000"
 

@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.models.models import User
 from app.services import mfa
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 TS = 1234567890
 

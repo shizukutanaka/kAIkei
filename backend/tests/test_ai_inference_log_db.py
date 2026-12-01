@@ -4,7 +4,7 @@ import pytest
 
 from app.services import ai_inference_log
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def test_log_apply_and_stats(db_session, seed_company):

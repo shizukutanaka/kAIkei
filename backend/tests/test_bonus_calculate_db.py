@@ -21,18 +21,18 @@ from app.services.social_insurance import (
     standard_bonus_amounts,
 )
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 YEAR = 2026
 BASE_SALARY = Decimal("400000")
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def company(db_session):
     from app.core.security import create_access_token
 

@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.models.models import PaymentRequest
 from app.services.payment_workflow import next_payment_status
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def _make_payment(db, company_id, created_by, status="draft", amount="10000"):

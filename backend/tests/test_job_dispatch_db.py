@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from app.models.models import Company, JobExecution, ScheduledJob, Tenant
 from app.services import job_dispatch
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def _make_due_job(db, company_id, job_type="monthly_close"):

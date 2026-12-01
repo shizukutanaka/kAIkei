@@ -22,10 +22,10 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models.models import Company, Invoice, Tenant, User
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def two_companies(db_session):
     """別テナントの2社。番号の衝突はテナントをまたいでも起きてはならない。"""
     made = []
@@ -85,7 +85,7 @@ async def test_the_same_company_cannot_reuse_a_number(db_session, two_companies)
         await db_session.flush()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 

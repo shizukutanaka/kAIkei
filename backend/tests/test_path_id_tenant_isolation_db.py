@@ -26,10 +26,10 @@ from app.models.models import (
     User,
 )
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
@@ -65,7 +65,7 @@ async def _make_tenant(db_session, code: str):
     }
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def two_tenants(db_session):
     """A と B。B 側には承認済みの仕訳と補助科目を実際に作る。"""
     a = await _make_tenant(db_session, "PA")
@@ -369,7 +369,7 @@ async def test_the_owner_can_still_approve_via_journals_router(api, two_tenants)
 # ---------------------------------------------------------------------------
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def b_employee(db_session, two_tenants):
     from app.models.models import Employee
 

@@ -160,7 +160,7 @@ def test_no_column_drift(migrated_schema):
 
 
 @pytest.fixture(scope="module")
-def round_tripped_schema():
+def round_tripped_schema(migrated_schema):
     """使い捨てDBで巻き戻しを2通り確認し、各段階のスキーマを返す。
 
     1. head → 1段 down → 1段 up : 直近の版が可逆であること
@@ -177,18 +177,11 @@ def round_tripped_schema():
     name = _scratch_name(TEST_DATABASE_URL)
     scratch_url = TEST_DATABASE_URL.rsplit("/", 1)[0] + "/" + name
 
-    try:
-        asyncio.run(_recreate_database(TEST_DATABASE_URL, name))
-    except Exception as exc:  # noqa: BLE001 -- 権限や接続の問題は環境要因
-        pytest.skip(f"検証用データベースを作成できない: {exc}")
-
     original = settings.DATABASE_URL
     try:
         settings.DATABASE_URL = scratch_url
         config = Config("alembic.ini")
-
-        command.upgrade(config, "head")
-        at_head, columns_at_head = asyncio.run(_reflect(scratch_url))
+        at_head, columns_at_head = migrated_schema
 
         # 1段だけ下げて上げ直す。戻し忘れがあればここで失敗する。
         command.downgrade(config, "-1")
