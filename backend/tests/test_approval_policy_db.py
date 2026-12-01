@@ -4,7 +4,7 @@ import pytest
 
 from app.services import approval_policy
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def test_create_and_resolve_steps(db_session, seed_company):

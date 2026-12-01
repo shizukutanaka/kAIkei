@@ -2,7 +2,7 @@ import pytest
 
 from app.services import webhook_service
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 class _FakeResponse:

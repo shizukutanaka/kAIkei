@@ -25,17 +25,17 @@ from app.models.models import (
 )
 from app.services.simplified_consumption_tax import SIMPLIFIED_CONSUMPTION_TAX_RATES
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 YEAR = 2026
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def books(db_session):
     """課税・非課税・輸出免税の売上と、課税仕入を持つ会社を用意する。"""
     from app.core.security import create_access_token

@@ -17,15 +17,15 @@ import pytest_asyncio
 
 from app.models.models import Account, Company, Tenant, User
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def books(db_session):
     from app.core.security import create_access_token
 
@@ -202,7 +202,7 @@ async def test_unbalanced_entry_is_rejected(api, books):
     assert res.status_code in (400, 422), res.text
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def approver(db_session, books):
     """同じテナントの別ユーザー。職務分離により作成者は承認できない。"""
     from sqlalchemy import select

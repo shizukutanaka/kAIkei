@@ -28,9 +28,10 @@ from fastapi.routing import APIRoute
 
 from app.main import app
 from app.models.models import Company, Tenant, User
+from tests.conftest import cleanup_module_seed, module_seed_session
 from tests.test_endpoint_smoke_db import SMOKE_PATHS, _seed_a_journal
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 # 意図的に叩かないもの。理由を必ず書く（黙って外さない）。
 EXCLUDED: dict[str, str] = {
@@ -138,41 +139,53 @@ def _plan_requests() -> tuple[list, list]:
 REQUESTS, UNFILLABLE = _plan_requests()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
-async def company(db_session):
+@pytest.fixture(scope="module")
+def response_cache():
+    return {}
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def company(module_db_connection):
     """仕訳を1件持った会社。空だと行を処理するコードが実行されない。"""
     from app.core.security import create_access_token
 
-    tenant = Tenant(tenant_name="WS", tenant_code=f"WS-{uuid4().hex[:6]}")
-    db_session.add(tenant)
-    await db_session.flush()
-    co = Company(
-        tenant_id=tenant.tenant_id,
-        company_name="疎通商事",
-        company_code=f"WS-{uuid4().hex[:6]}",
-    )
-    db_session.add(co)
-    await db_session.flush()
-    user = User(
-        tenant_id=tenant.tenant_id,
-        email=f"ws-{uuid4().hex[:6]}@example.com",
-        password_hash="x",
-        display_name="疎通",
-        role="admin",
-        is_active=True,
-    )
-    db_session.add(user)
-    await db_session.flush()
+    entry = {}
+    async with module_seed_session(module_db_connection) as session:
+        tenant = Tenant(tenant_name="WS", tenant_code=f"WS-{uuid4().hex[:6]}")
+        session.add(tenant)
+        await session.flush()
+        co = Company(
+            tenant_id=tenant.tenant_id,
+            company_name="疎通商事",
+            company_code=f"WS-{uuid4().hex[:6]}",
+        )
+        session.add(co)
+        await session.flush()
+        user = User(
+            tenant_id=tenant.tenant_id,
+            email=f"ws-{uuid4().hex[:6]}@example.com",
+            password_hash="x",
+            display_name="疎通",
+            role="admin",
+            is_active=True,
+        )
+        session.add(user)
+        await session.flush()
 
-    entry = {"company_id": co.company_id, "user_id": user.user_id}
-    await _seed_a_journal(db_session, entry)
-    entry["token"] = create_access_token(str(user.user_id))
-    return entry
+        entry.update(
+            {"tenant_id": tenant.tenant_id, "company_id": co.company_id, "user_id": user.user_id}
+        )
+        await _seed_a_journal(session, entry)
+    entry["token"] = create_access_token(str(entry["user_id"]))
+    try:
+        yield entry
+    finally:
+        await cleanup_module_seed(module_db_connection, [entry["tenant_id"]])
 
 
 def test_every_get_route_is_either_covered_or_excluded():
@@ -191,7 +204,7 @@ def test_the_plan_is_not_empty():
 
 
 @pytest.mark.parametrize("path,params,has_uuid_id", REQUESTS)
-async def test_the_endpoint_does_not_fail(api, company, path, params, has_uuid_id):
+async def test_the_endpoint_does_not_fail(api, company, response_cache, path, params, has_uuid_id):
     """サーバエラーにならないこと。400/403/422 は正常な応答として扱う。"""
     filled = {
         k: (str(company["company_id"]) if v == "{company_id}" else v) for k, v in params.items()
@@ -200,6 +213,8 @@ async def test_the_endpoint_does_not_fail(api, company, path, params, has_uuid_i
     res = await api.get(
         path, params=filled, headers={"Authorization": f"Bearer {company['token']}"}
     )
+    if has_uuid_id:
+        response_cache[(path, tuple(sorted(filled.items())))] = res
 
     assert res.status_code < 500, f"{path} {filled} → {res.status_code} / {res.text[:400]}"
 
@@ -207,7 +222,7 @@ async def test_the_endpoint_does_not_fail(api, company, path, params, has_uuid_i
 @pytest.mark.parametrize(
     "path,params,has_uuid_id", [r for r in REQUESTS if r.values[2]]
 )
-async def test_a_made_up_id_is_not_found(api, company, path, params, has_uuid_id):
+async def test_a_made_up_id_is_not_found(api, company, response_cache, path, params, has_uuid_id):
     """存在しない UUID を渡したら 404 になること。
 
     照会が実際に実行されることの確認でもある（列名を間違えていれば
@@ -217,9 +232,13 @@ async def test_a_made_up_id_is_not_found(api, company, path, params, has_uuid_id
         k: (str(company["company_id"]) if v == "{company_id}" else v) for k, v in params.items()
     }
 
-    res = await api.get(
-        path, params=filled, headers={"Authorization": f"Bearer {company['token']}"}
-    )
+    key = (path, tuple(sorted(filled.items())))
+    res = response_cache.get(key)
+    if res is None:
+        res = await api.get(
+            path, params=filled, headers={"Authorization": f"Bearer {company['token']}"}
+        )
+        response_cache[key] = res
 
     assert res.status_code != 200, f"{path}: 存在しないIDで中身が返っている"
     assert res.status_code in (400, 403, 404, 422), f"{path} → {res.status_code} / {res.text[:300]}"

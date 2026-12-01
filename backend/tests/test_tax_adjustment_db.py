@@ -4,7 +4,7 @@ import pytest
 
 from app.services import tax_adjustment
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def test_compute_taxable_income_with_rules(db_session, seed_company):

@@ -2,7 +2,7 @@ import pytest
 
 from app.services import security_policy
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def test_upsert_creates_then_updates(db_session, seed_company):

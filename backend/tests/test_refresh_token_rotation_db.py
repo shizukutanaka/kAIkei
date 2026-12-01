@@ -18,12 +18,12 @@ from app.core.passwords import hash_password
 from app.models.models import RefreshToken, Tenant, User
 from app.services import refresh_tokens
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 PASSWORD = "correct-horse-battery-staple"
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     """共有の `api_client`（conftest.py）を使う。
 
@@ -32,15 +32,20 @@ async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
-async def user(db_session):
+@pytest.fixture(scope="module")
+def password_hash():
+    return hash_password(PASSWORD)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def user(db_session, password_hash):
     tenant = Tenant(tenant_name="RT", tenant_code=f"RT-{uuid.uuid4().hex[:6]}")
     db_session.add(tenant)
     await db_session.flush()
     u = User(
         tenant_id=tenant.tenant_id,
         email=f"rt-{uuid.uuid4().hex[:6]}@example.com",
-        password_hash=hash_password(PASSWORD),
+        password_hash=password_hash,
         display_name="RT User",
         role="admin",
         is_active=True,
@@ -54,6 +59,19 @@ async def _login(api, user) -> dict:
     res = await api.post("/api/v1/auth/login", json={"email": user.email, "password": PASSWORD})
     assert res.status_code == 200, res.text
     return res.json()
+
+
+async def _issued_tokens(db_session, user) -> dict:
+    from app.core.security import create_access_token, create_refresh_token
+
+    issued = await refresh_tokens.issue_new_family(db_session, user.user_id)
+    return {
+        "access_token": create_access_token(
+            subject=str(user.user_id),
+            extra_claims={"tenant_id": str(user.tenant_id), "role": user.role},
+        ),
+        "refresh_token": create_refresh_token(subject=str(user.user_id), jti=str(issued.token_id)),
+    }
 
 
 async def _refresh(api, token: str) -> httpx.Response:
@@ -92,7 +110,7 @@ async def test_old_token_stops_working_after_rotation(api, user, db_session):
     正常な利用なので、そちらは test_simultaneous_refresh_does_not_look_like_theft
     が担当する。
     """
-    tokens = await _login(api, user)
+    tokens = await _issued_tokens(db_session, user)
     first = tokens["refresh_token"]
 
     ok = await _refresh(api, first)
@@ -111,7 +129,7 @@ async def test_reuse_revokes_the_whole_family(api, user, db_session):
     みなせない間隔を空けて）同じトークンを使う、という想定。再利用が検知され、
     その認証に紐づくセッションが全て切れる（＝再ログインを強制する）。
     """
-    tokens = await _login(api, user)
+    tokens = await _issued_tokens(db_session, user)
     stolen = tokens["refresh_token"]
 
     # 攻撃者が先に使う。新しいトークンを手に入れる。
@@ -136,14 +154,14 @@ async def test_reuse_revokes_the_whole_family(api, user, db_session):
     assert rows and all(r.revoked_at is not None for r in rows), "family が失効しきっていない"
 
 
-async def test_simultaneous_refresh_does_not_look_like_theft(api, user):
+async def test_simultaneous_refresh_does_not_look_like_theft(api, user, db_session):
     """別タブ等の同時更新でセッションを切らないこと。
 
     タブは localStorage を共有するため、2つがほぼ同時に更新すると片方は必ず
     「使用済み」を提示する。これを盗難として扱うと、正常な利用でログアウト
     させられ、防御がそのまま実害になる。猶予内なら同じ後継を返す。
     """
-    tokens = await _login(api, user)
+    tokens = await _issued_tokens(db_session, user)
     first = tokens["refresh_token"]
 
     a = await _refresh(api, first)
@@ -164,7 +182,7 @@ async def test_reuse_after_the_grace_period_is_still_detected(api, user, db_sess
 
     猶予の導入で検知そのものが失われていないことを固定する。
     """
-    tokens = await _login(api, user)
+    tokens = await _issued_tokens(db_session, user)
     first = tokens["refresh_token"]
 
     assert (await _refresh(api, first)).status_code == 200
@@ -179,7 +197,7 @@ async def test_deactivated_user_cannot_refresh(api, user, db_session):
     以前はトークンだけを見ていたため、無効化しても有効期限いっぱい
     （最大7日）アクセスし続けられた。
     """
-    tokens = await _login(api, user)
+    tokens = await _issued_tokens(db_session, user)
 
     user.is_active = False
     await db_session.flush()
@@ -188,7 +206,7 @@ async def test_deactivated_user_cannot_refresh(api, user, db_session):
 
 
 async def test_deleted_user_cannot_refresh(api, user, db_session):
-    tokens = await _login(api, user)
+    tokens = await _issued_tokens(db_session, user)
 
     user.is_deleted = True
     await db_session.flush()
@@ -207,8 +225,8 @@ async def test_token_without_jti_is_rejected(api, user):
     assert (await _refresh(api, legacy)).status_code == 401
 
 
-async def test_access_token_is_not_accepted_as_refresh(api, user):
-    tokens = await _login(api, user)
+async def test_access_token_is_not_accepted_as_refresh(api, user, db_session):
+    tokens = await _issued_tokens(db_session, user)
     assert (await _refresh(api, tokens["access_token"])).status_code == 401
 
 

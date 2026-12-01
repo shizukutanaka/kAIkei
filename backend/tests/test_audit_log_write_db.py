@@ -18,10 +18,10 @@ from app.models.models import AuditLog, Company, Tenant, User
 
 # asyncio は auto モードなので、非同期テストには自動で適用される。
 # 同期テストも混在するため、ここで asyncio マークは付けない。
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def seeded(db_session):
     tenant = Tenant(tenant_name="監査テナント", tenant_code=f"AU-{uuid.uuid4().hex[:6]}")
     db_session.add(tenant)

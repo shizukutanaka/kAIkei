@@ -25,10 +25,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.models.models import Company, JournalHeader, Tenant, User
 from app.services.journal_numbering import insert_with_number, next_journal_number
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def company(db_session):
     tenant = Tenant(tenant_name="採番", tenant_code=f"NB-{uuid.uuid4().hex[:6]}")
     db_session.add(tenant)

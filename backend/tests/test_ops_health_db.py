@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.models.models import JobExecution, WebhookDelivery, WebhookEndpoint
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def test_webhook_deliveries_are_scoped_by_company_via_endpoint(db_session, seed_company):

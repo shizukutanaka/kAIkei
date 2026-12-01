@@ -14,15 +14,15 @@ import pytest_asyncio
 
 from app.models.models import Account, Company, Tenant, User
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def books(db_session):
     from app.core.security import create_access_token
 
@@ -115,7 +115,7 @@ async def _search(api, books, **params):
     return res.json()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def seeded(api, books):
     """日付・金額・取引先が互いに異なる3件を入れる。"""
     await _create(api, books, day="2027-01-10", amount="10000", summary="山田商店 売上")

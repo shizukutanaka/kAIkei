@@ -26,10 +26,11 @@ from pydantic import BaseModel
 
 from app.main import app
 from app.models.models import Company, Tenant, User
+from tests.conftest import cleanup_module_seed, module_seed_session
 from tests.test_endpoint_smoke_db import _seed_a_journal
 from tests.test_endpoint_smoke_wide_db import _value_for
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 # 意図的に叩かないもの。理由を必ず書く（黙って外さない）。
 EXCLUDED: dict[str, str] = {
@@ -181,40 +182,47 @@ def _plan_requests() -> tuple[list, list]:
 REQUESTS, UNFILLABLE = _plan_requests()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
-async def company(db_session):
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def company(module_db_connection):
     from app.core.security import create_access_token
 
-    tenant = Tenant(tenant_name="WR", tenant_code=f"WR-{uuid4().hex[:6]}")
-    db_session.add(tenant)
-    await db_session.flush()
-    co = Company(
-        tenant_id=tenant.tenant_id,
-        company_name="書込商事",
-        company_code=f"WR-{uuid4().hex[:6]}",
-    )
-    db_session.add(co)
-    await db_session.flush()
-    user = User(
-        tenant_id=tenant.tenant_id,
-        email=f"wr-{uuid4().hex[:6]}@example.com",
-        password_hash="x",
-        display_name="書込",
-        role="admin",
-        is_active=True,
-    )
-    db_session.add(user)
-    await db_session.flush()
+    entry = {}
+    async with module_seed_session(module_db_connection) as session:
+        tenant = Tenant(tenant_name="WR", tenant_code=f"WR-{uuid4().hex[:6]}")
+        session.add(tenant)
+        await session.flush()
+        co = Company(
+            tenant_id=tenant.tenant_id,
+            company_name="書込商事",
+            company_code=f"WR-{uuid4().hex[:6]}",
+        )
+        session.add(co)
+        await session.flush()
+        user = User(
+            tenant_id=tenant.tenant_id,
+            email=f"wr-{uuid4().hex[:6]}@example.com",
+            password_hash="x",
+            display_name="書込",
+            role="admin",
+            is_active=True,
+        )
+        session.add(user)
+        await session.flush()
 
-    entry = {"company_id": co.company_id, "user_id": user.user_id}
-    await _seed_a_journal(db_session, entry)
-    entry["token"] = create_access_token(str(user.user_id))
-    return entry
+        entry.update(
+            {"tenant_id": tenant.tenant_id, "company_id": co.company_id, "user_id": user.user_id}
+        )
+        await _seed_a_journal(session, entry)
+    entry["token"] = create_access_token(str(entry["user_id"]))
+    try:
+        yield entry
+    finally:
+        await cleanup_module_seed(module_db_connection, [entry["tenant_id"]])
 
 
 def _resolve(value, company_id):

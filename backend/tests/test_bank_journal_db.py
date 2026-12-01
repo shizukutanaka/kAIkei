@@ -13,7 +13,7 @@ import pytest_asyncio
 from app.models.models import Account, Company, JournalHeader, JournalLine, Tenant, User
 from app.services import bank_journal, bank_reconciliation
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 _ACCOUNTS = [
     ("1101", "普通預金", "asset"),
@@ -22,7 +22,7 @@ _ACCOUNTS = [
 ]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def books(db_session):
     tenant = Tenant(tenant_name="BJ", tenant_code=f"BJ-{uuid.uuid4().hex[:6]}")
     db_session.add(tenant)

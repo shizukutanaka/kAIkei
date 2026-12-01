@@ -20,7 +20,7 @@ from app.services.income_deduction import basic_deduction, dependent_deduction
 from app.services.salary_deduction import SalaryIncomeDeductionService
 from app.services.year_end_adjustment import YearEndAdjustmentService
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 YEAR = 2026
 MONTHLY_GROSS = Decimal("400000")
@@ -28,7 +28,7 @@ MONTHLY_SOCIAL = Decimal("60000")
 MONTHLY_TAX = Decimal("8000")
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
     """共有の `api_client`（conftest.py）を使う。
 
@@ -37,7 +37,7 @@ async def api(api_client):
     return api_client
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def setup(db_session):
     """12ヶ月分の給与実績を持つ従業員を1名用意する。"""
     from app.core.security import create_access_token

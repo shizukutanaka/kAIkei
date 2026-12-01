@@ -22,8 +22,9 @@ import pytest_asyncio
 
 from app.main import app
 from app.models.models import Company, Tenant, User
+from tests.conftest import cleanup_module_seed, module_seed_session
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 def _company_only_get_paths() -> list[str]:
@@ -49,50 +50,53 @@ def _company_only_get_paths() -> list[str]:
 SMOKE_PATHS = _company_only_get_paths()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def api(api_client):
-    """共有の `api_client`（conftest.py）を使う。
-
-    ミドルウェアのセッション差し替えとレート制限の解除はそこに集約している。
-    """
     return api_client
 
 
-@pytest_asyncio.fixture
-async def two_tenants(db_session):
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def two_tenants(module_db_connection):
     from app.core.security import create_access_token
 
     made = {}
-    for key, code in (("a", "SA"), ("b", "SB")):
-        tenant = Tenant(tenant_name=f"Tenant {code}", tenant_code=f"{code}-{uuid4().hex[:6]}")
-        db_session.add(tenant)
-        await db_session.flush()
-        company = Company(
-            tenant_id=tenant.tenant_id,
-            company_name=f"Co {code}",
-            company_code=f"{code}-{uuid4().hex[:6]}",
-        )
-        db_session.add(company)
-        await db_session.flush()
-        user = User(
-            tenant_id=tenant.tenant_id,
-            email=f"{code.lower()}-{uuid4().hex[:6]}@example.com",
-            password_hash="x",
-            display_name=f"Admin {code}",
-            role="admin",
-            is_active=True,
-        )
-        db_session.add(user)
-        await db_session.flush()
-        made[key] = {
-            "company_id": company.company_id,
-            "user_id": user.user_id,
-            "token": create_access_token(str(user.user_id)),
-        }
+    async with module_seed_session(module_db_connection) as session:
+        for key, code in (("a", "SA"), ("b", "SB")):
+            tenant = Tenant(tenant_name=f"Tenant {code}", tenant_code=f"{code}-{uuid4().hex[:6]}")
+            session.add(tenant)
+            await session.flush()
+            company = Company(
+                tenant_id=tenant.tenant_id,
+                company_name=f"Co {code}",
+                company_code=f"{code}-{uuid4().hex[:6]}",
+            )
+            session.add(company)
+            await session.flush()
+            user = User(
+                tenant_id=tenant.tenant_id,
+                email=f"{code.lower()}-{uuid4().hex[:6]}@example.com",
+                password_hash="x",
+                display_name=f"Admin {code}",
+                role="admin",
+                is_active=True,
+            )
+            session.add(user)
+            await session.flush()
+            made[key] = {
+                "tenant_id": tenant.tenant_id,
+                "company_id": company.company_id,
+                "user_id": user.user_id,
+                "token": create_access_token(str(user.user_id)),
+            }
 
-    # 空の会社だと行の処理が走らず、列名の誤りなどを見逃す。
-    await _seed_a_journal(db_session, made["a"])
-    return made
+        # 空の会社だと行の処理が走らず、列名の誤りなどを見逃す。
+        await _seed_a_journal(session, made["a"])
+    try:
+        yield made
+    finally:
+        await cleanup_module_seed(
+            module_db_connection, [entry["tenant_id"] for entry in made.values()]
+        )
 
 
 async def _seed_a_journal(db_session, entry) -> None:

@@ -6,7 +6,7 @@ import pytest
 from app.services import document_archive
 from app.services.storage import InMemoryStorage
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 @pytest.fixture

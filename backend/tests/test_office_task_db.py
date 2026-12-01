@@ -2,7 +2,7 @@ import pytest
 
 from app.services import office_task
 
-pytestmark = pytest.mark.db
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
 async def test_generate_is_idempotent_per_period(db_session, seed_company):

@@ -23,7 +23,7 @@ import pytest_asyncio
 from app.models.models import Account, Company, JournalLine, Tenant, User
 from app.services import auto_journal
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 # 生成器が使う勘定科目（type, code接頭辞, 名前）。
 _ACCOUNTS = [
@@ -39,7 +39,7 @@ _ACCOUNTS = [
 ]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def books(db_session):
     tenant = Tenant(tenant_name="AJ", tenant_code=f"AJ-{uuid.uuid4().hex[:6]}")
     db_session.add(tenant)

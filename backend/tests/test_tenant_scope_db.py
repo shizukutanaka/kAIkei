@@ -19,10 +19,10 @@ from sqlalchemy import select
 from app.core.tenant_scope import scope_to_tenant, tenant_company_ids
 from app.models.models import Company, FixedAsset, JournalHeader, Tenant, User
 
-pytestmark = [pytest.mark.db, pytest.mark.asyncio]
+pytestmark = [pytest.mark.db, pytest.mark.asyncio(loop_scope="module")]
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def two_tenants(db_session):
     """独立した2テナント（それぞれ会社を1社持つ）を作る。"""
     made = {}
