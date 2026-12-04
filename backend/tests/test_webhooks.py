@@ -171,6 +171,13 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("100.127.255.254") is True
         assert is_unsafe_ip("100.128.0.1") is False
 
+    def test_ipv6_site_local_unsafe(self):
+        # fec0::/10 はRFC 3879で廃止された旧サイトローカル。
+        # Pythonのis_private/is_globalでは公開扱いされるため明示判定の回帰テスト。
+        assert is_unsafe_ip("fec0::1") is True
+        assert is_unsafe_ip("fec0::ffff") is True
+        assert is_unsafe_ip("2001:4860:4860::8888") is False
+
 
 class TestValidateWebhookUrlScheme:
     def test_http_and_https_allowed(self):

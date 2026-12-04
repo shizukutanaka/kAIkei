@@ -131,8 +131,12 @@ def is_unsafe_ip(ip_str: str) -> bool:
     except ValueError:
         return True  # パースできないものは安全側に倒し危険扱いとする
     # Pythonのis_privateはRFC 6598の共有アドレス空間(100.64.0.0/10)を含まないため明示する。
+    # 同様にIPv6の旧サイトローカル(fec0::/10, RFC 3879で廃止)はPythonのis_private/is_globalでは
+    # 公開アドレス扱いされるため明示する。is_site_local属性はIPv4Addressに存在しないため、
+    # CGNATと同様にネットワーク所属で明示判定する。
     return (
         ip in ipaddress.ip_network("100.64.0.0/10")
+        or ip in ipaddress.ip_network("fec0::/10")
         or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
