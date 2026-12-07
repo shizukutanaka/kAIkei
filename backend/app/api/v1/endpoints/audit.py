@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.business_time import business_now
+from app.core.csv_export import escape_formula
 from app.core.database import get_db
 from app.core.deps import CurrentUser, require_permission, verified_company_id
 from app.core.rbac import Permission
@@ -229,7 +230,7 @@ async def export_audit_package(
             .order_by(JournalHeader.transaction_date, JournalHeader.journal_number)
         )
         for header, line, account in journal_result.all():
-            gl_writer.writerow([
+            row = [
                 header.journal_number,
                 header.transaction_date.isoformat() if header.transaction_date else "",
                 account.account_code if account else "",
@@ -239,7 +240,8 @@ async def export_audit_package(
                 str(line.amount) if line.debit_credit == "debit" else "0",
                 str(line.amount) if line.debit_credit == "credit" else "0",
                 line.description or "",
-            ])
+            ]
+            gl_writer.writerow([escape_formula(value) for value in row])
         zf.writestr("general_ledger.csv", gl_csv.getvalue())
 
         audit_csv = io.StringIO()
@@ -256,7 +258,7 @@ async def export_audit_package(
             .limit(10000)
         )
         for log in audit_result.scalars().all():
-            audit_writer.writerow([
+            row = [
                 str(log.log_id),
                 str(log.user_id) if log.user_id else "",
                 log.action,
@@ -268,7 +270,8 @@ async def export_audit_package(
                 log.ip_address or "",
                 log.user_agent or "",
                 log.created_at.isoformat() if log.created_at else "",
-            ])
+            ]
+            audit_writer.writerow([escape_formula(value) for value in row])
         zf.writestr("audit_logs.csv", audit_csv.getvalue())
 
         company_result = await db.execute(
