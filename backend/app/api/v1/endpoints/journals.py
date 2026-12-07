@@ -809,6 +809,9 @@ async def import_journals_csv(
                 continue
 
             amount = Decimal(amount_str)
+            if not amount.is_finite():
+                errors.append(f"行{i}: 金額は有限な数値である必要があります")
+                continue
             txn_date = date.fromisoformat(raw_date)
 
             # Find accounts by name or code

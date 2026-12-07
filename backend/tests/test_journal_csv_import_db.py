@@ -180,3 +180,22 @@ async def test_an_unknown_account_is_reported_not_silently_skipped(api, books):
     assert body["imported"] == 0
     assert len(body["errors"]) == 1, body
     assert "無い科目" in body["errors"][0]
+
+
+@pytest.mark.parametrize("bad_amount", ["NaN", "Infinity"])
+async def test_a_nonfinite_amount_is_reported_not_imported(api, books, bad_amount):
+    """NaN/Infinity は数値として帳簿に入れない。
+
+    PostgreSQL の numeric は NaN/Infinity を保持できるため、ここで弾かないと
+    集計全体を壊す値が借方・貸方の両方に登録される。
+    """
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        f"2026-06-15,現金,売上,壊れた金額,{bad_amount}\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 0, body
+    assert len(body["errors"]) == 1, body
+    assert "金額" in body["errors"][0]
