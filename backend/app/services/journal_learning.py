@@ -46,15 +46,33 @@ AMOUNT_FEATURE_WEIGHT = 0.5
 _DIGITS = re.compile(r"\d+")
 _SEPARATORS = re.compile(r"[\s　、。,．・/／\\|｜:：;；()（）\[\]［］「」『』\"'’“”]+")
 
+# 全銀協の規定文字には半角カナの小さい「ャュョ」が無く、大きい「ヤユヨ」で
+# 代用される。NFKCは半角→全角を直すが大きい「ヨ」を小さい「ョ」には直さないため、
+# 拗音の直前になりうるカナに続く大文字だけを小文字へ寄せる。
+# 例: 「ﾃｽｳﾘﾖｳ」→NFKCで「テスウリヨウ」→ここで「テスウリョウ」
+_YOON_PRECEDING_KANA = set("イキシチニヒミリギジヂビピ")
+_YOON_LARGE_TO_SMALL = {"ヤ": "ャ", "ユ": "ュ", "ヨ": "ョ"}
+
+
+def _normalize_zengin_yoon(text: str) -> str:
+    chars: list[str] = []
+    for char in text:
+        if char in _YOON_LARGE_TO_SMALL and chars and chars[-1] in _YOON_PRECEDING_KANA:
+            char = _YOON_LARGE_TO_SMALL[char]
+        chars.append(char)
+    return "".join(chars)
+
 
 def normalize_text(text: str) -> str:
     """テキストを比較可能な正規形にする。
 
-    全角/半角を揃え（NFKC）、英字を小文字化し、数字列を `#` に潰し、
+    全角/半角を揃え（NFKC）、全銀半角カナで小さい拗音が大きいカナに
+    代用される表記ゆれを吸収し、英字を小文字化し、数字列を `#` に潰し、
     区切り文字を単一スペースにする。請求書番号や日付の違いで
     「別の取引」に分かれてしまうのを防ぐのが数字マスクの目的。
     """
-    normalized = unicodedata.normalize("NFKC", text or "").lower()
+    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = _normalize_zengin_yoon(normalized).lower()
     normalized = _DIGITS.sub("#", normalized)
     normalized = _SEPARATORS.sub(" ", normalized)
     return normalized.strip()

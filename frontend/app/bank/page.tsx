@@ -3,7 +3,7 @@
 import { Fragment, useState, useEffect, useRef } from "react";
 import PageLayout from "@/components/page-layout";
 import { apiGet, apiPost, apiPostMultipart } from "@/lib/api";
-import { BANK_COLUMN_FIELDS, buildColumnMap } from "@/lib/bank-import";
+import { BANK_COLUMN_FIELDS, buildColumnMap, initialCounterpartSelection } from "@/lib/bank-import";
 import { useCompany } from "@/lib/company-context";
 import { useUser } from "@/lib/use-user";
 import { SkeletonTable } from "@/components/skeleton";
@@ -195,8 +195,7 @@ export default function BankReconciliationPage() {
         `/bank/statement-lines/${line.bank_statement_line_id}/suggestion`,
         { company_id: companyId, bank_account_id: bankAccountId }
       );
-      const preferred =
-        result.candidates.find((c) => c.reliable) ?? result.candidates[0];
+      const preferredAccountId = initialCounterpartSelection(result.candidates);
       setPanels((prev) => ({
         ...prev,
         [line.bank_statement_line_id]: {
@@ -205,7 +204,7 @@ export default function BankReconciliationPage() {
           status: result.status,
           trainedExamples: result.trained_examples,
           candidates: result.candidates,
-          selectedAccountId: preferred ? preferred.account_id : "",
+          selectedAccountId: preferredAccountId,
         },
       }));
     } catch (err) {

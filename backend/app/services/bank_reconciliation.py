@@ -7,7 +7,9 @@
 切り出し、単体テスト可能にしている。
 """
 import csv
+import hashlib
 import io
+import json
 import logging
 import re
 import unicodedata
@@ -18,6 +20,7 @@ from difflib import SequenceMatcher
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import BankStatementLine, JournalHeader, JournalLine
@@ -90,6 +93,64 @@ class ParsedBankRow:
     balance: Decimal | None
     description: str
     counterparty_name: str
+    row_number: int = 0  # ヘッダを1行目としたCSV上の行番号
+
+
+def _canonical_amount_for_import_key(amount: Decimal) -> str:
+    """金額を取り込みキー用の正規形にする（1000 と 1000.00 を同一視する）。"""
+    return format(amount.normalize(), "f")
+
+
+def import_key_base(row: ParsedBankRow) -> str:
+    """明細の内容キー（同一ファイル内の出現回数を足す前のもの）を返す。
+
+    銀行CSVには取引IDが無いことが多いため、日付・摘要・方向・金額から作る。
+    摘要は利用者入力をそのまま連結すると区切り文字で衝突しうるため、JSON配列として
+    直列化してからハッシュの入力にする。
+    """
+    return json.dumps(
+        [
+            row.transaction_date.isoformat(),
+            row.description,
+            row.direction,
+            _canonical_amount_for_import_key(row.amount),
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def import_keys_for_rows(rows: list[ParsedBankRow]) -> list[str]:
+    """各行の二重取り込み判定キーを返す。
+
+    内容キーだけでは「同日・同店・同額」の正当な2件を区別できないため、
+    同一ファイル内で同じ内容キーが何件目かを必ず含める。ファイルを再読み込み
+    したときは同じ順に出現回数が付くため、内容が同じ明細の集合は同じキー集合になる。
+    """
+    seen: dict[str, int] = {}
+    keys: list[str] = []
+    for row in rows:
+        base = import_key_base(row)
+        seen[base] = seen.get(base, 0) + 1
+        keys.append(hashlib.sha256(f"{base}|{seen[base]}".encode()).hexdigest())
+    return keys
+
+
+class DuplicateBankImportError(ValueError):
+    """同じ明細の取り込みが同時実行などにより先に登録されていた。"""
+
+
+async def existing_import_keys(db: AsyncSession, company_id: UUID, keys: list[str]) -> set[str]:
+    """指定した取り込みキーのうち、既に会社へ登録済みのものを返す。"""
+    if not keys:
+        return set()
+    existing = await db.execute(
+        select(BankStatementLine.dedupe_key).where(
+            BankStatementLine.company_id == company_id,
+            BankStatementLine.dedupe_key.in_(keys),
+        )
+    )
+    return {key for (key,) in existing.all()}
 
 
 def normalize_name(name: str | None) -> str:
@@ -368,6 +429,7 @@ def parse_bank_csv_detailed(
             balance=_parse_amount(col(row, "balance")) if columns["balance"] else None,
             description=col(row, "description"),
             counterparty_name=col(row, "counterparty"),
+            row_number=row_number,
         ))
     return BankCsvParseResult(rows=rows, skipped=skipped)
 
@@ -401,11 +463,27 @@ async def import_statement_detailed(
     csv_text: str,
     column_map: dict[str, str] | None = None,
 ) -> tuple[list[BankStatementLine], list[SkippedRow]]:
-    """銀行明細CSVを取り込み、読めなかった行の理由も一緒に返す。"""
+    """銀行明細CSVを取り込み、読めなかった行と二重取り込み行の理由も一緒に返す。
+
+    既存の設計には「CSV全体のプレビューAPI」は無く、この取り込みが登録経路なので、
+    ここで登録直前の重複確認を行う。既に取り込んだキーは登録せず理由つきで返し、
+    新しい明細だけを1トランザクションで入れる。DBの一意制約は、同時実行でこの確認を
+    すり抜けた場合の最終防衛線である。
+    """
     result = parse_bank_csv_detailed(csv_text, column_map)
     parsed = result.rows
+    keys = import_keys_for_rows(parsed)
+
+    existing_keys = await existing_import_keys(db, company_id, keys)
+
     lines: list[BankStatementLine] = []
-    for row in parsed:
+    for row, key in zip(parsed, keys, strict=True):
+        if key in existing_keys:
+            result.skipped.append(SkippedRow(
+                row.row_number,
+                "既に取り込み済みの明細です（二重取り込みを防ぐため読み飛ばしました）",
+            ))
+            continue
         line = BankStatementLine(
             tenant_id=tenant_id,
             company_id=company_id,
@@ -416,13 +494,36 @@ async def import_statement_detailed(
             description=row.description or None,
             counterparty_name=row.counterparty_name or None,
             source="csv",
+            dedupe_key=key,
         )
         db.add(line)
         lines.append(line)
     if lines:
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as e:
+            await db.rollback()
+            orig = getattr(e, "orig", None)
+            # asyncpg では SQLAlchemy の DBAPI アダプタが元の例外を __cause__ に持ち、
+            # psycopg では diag に制約名が入る。両方から制約名を取り出す。
+            candidates = [orig, getattr(orig, "__cause__", None)]
+            constraint_name = None
+            for candidate in candidates:
+                diag = getattr(candidate, "diag", None)
+                constraint_name = (
+                    getattr(diag, "constraint_name", None)
+                    or getattr(candidate, "constraint_name", None)
+                )
+                if constraint_name:
+                    break
+            if constraint_name == "uq_bank_statement_lines_company_dedupe_key":
+                raise DuplicateBankImportError(
+                    "同じ明細の取り込みが先に登録されました。最新の明細一覧を確認してください"
+                ) from e
+            raise
         for line in lines:
             await db.refresh(line)
+    result.skipped.sort(key=lambda skipped: skipped.row_number)
     return lines, result.skipped
 
 

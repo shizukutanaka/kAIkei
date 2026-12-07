@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BANK_COLUMN_FIELDS, buildColumnMap } from "./bank-import";
+import { BANK_COLUMN_FIELDS, buildColumnMap, initialCounterpartSelection } from "./bank-import";
 
 describe("buildColumnMap", () => {
   it("returns null when nothing is specified", () => {
@@ -30,5 +30,22 @@ describe("buildColumnMap", () => {
       "description",
       "counterparty",
     ]);
+  });
+});
+
+
+describe("initialCounterpartSelection", () => {
+  it("preselects only a reliable candidate", () => {
+    expect(
+      initialCounterpartSelection([
+        { account_id: "weak", reliable: false },
+        { account_id: "strong", reliable: true },
+      ]),
+    ).toBe("strong");
+  });
+
+  it("leaves the account blank when every candidate is unreliable", () => {
+    expect(initialCounterpartSelection([{ account_id: "weak", reliable: false }])).toBe("");
+    expect(initialCounterpartSelection([])).toBe("");
   });
 });

@@ -67,13 +67,16 @@ async def import_statement(
         csv_text = bank_reconciliation.decode_statement_bytes(content)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    lines, skipped = await bank_reconciliation.import_statement_detailed(
-        db,
-        tenant_id=current_user.tenant_id,
-        company_id=company_id,
-        csv_text=csv_text,
-        column_map=_parse_column_map(column_map),
-    )
+    try:
+        lines, skipped = await bank_reconciliation.import_statement_detailed(
+            db,
+            tenant_id=current_user.tenant_id,
+            company_id=company_id,
+            csv_text=csv_text,
+            column_map=_parse_column_map(column_map),
+        )
+    except bank_reconciliation.DuplicateBankImportError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     return BankImportResponse(
         imported=len(lines),
         lines=[BankStatementLineResponse.model_validate(line) for line in lines],
