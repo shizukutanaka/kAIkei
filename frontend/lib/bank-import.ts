@@ -37,3 +37,19 @@ export function buildColumnMap(inputs: Record<string, string>): Record<string, s
   }
   return Object.keys(map).length > 0 ? map : null;
 }
+
+export interface BankCounterpartCandidateLike {
+  account_id: string;
+  reliable: boolean;
+}
+
+/**
+ * 仕訳化パネルを開いたときの相手科目の初期選択。
+ *
+ * 学習器が「自動入力に使ってよい水準」と判定した候補だけを初期選択する。
+ * 根拠の弱い候補は選択肢として見せるが、選んだつもりのない科目が入ったまま
+ * 登録されないよう初期値は空欄にする（空欄では作成ボタンを押せない）。
+ */
+export function initialCounterpartSelection(candidates: BankCounterpartCandidateLike[]): string {
+  return candidates.find((candidate) => candidate.reliable)?.account_id ?? "";
+}

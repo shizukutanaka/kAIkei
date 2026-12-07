@@ -148,6 +148,30 @@ def test_numbers_do_not_split_a_pattern():
     assert normalize_text("２０２６年１月") == "#年#月"
 
 
+
+def test_zengin_large_kana_used_for_small_yoon_is_normalized():
+    """全銀半角カナ由来の大きいヤユヨを、拗音の小さいャュョと同一視する。
+
+    全銀協の規定文字には半角カナの小さい文字が無く、「ｼﾞﾔﾊﾟﾝ」のように
+    大きいカナで書かれる。NFKCだけでは「ジヤパン」となり「ジャパン」に一致しない。
+    """
+    assert pattern_key("ﾃｽｳﾘﾖｳ") == pattern_key("テスウリョウ")
+    assert pattern_key("ｱﾏｿﾞﾝ ｼﾞﾔﾊﾟﾝ") == pattern_key("アマゾン ジャパン")
+
+
+def test_zengin_variant_matches_the_learned_pattern():
+    """銀行摘要の全銀表記でも、過去仕訳から学んだ同じ取引の候補にたどり着く。"""
+    learner = JournalPatternLearner()
+    for i in range(1, 7):
+        learner.add_example(_example(f"振込手数料 {i}月分", "5207", "1101", amount="880"))
+
+    result = learner.suggest(text="ﾌﾘｺﾐﾃｽｳﾘﾖｳ", amount=Decimal("880"))
+
+    # 「フリコミ」の有無で完全一致にはならないが、文字グラムの重なりで候補は出る。
+    assert result.status == "ok"
+    assert result.candidates[0].debit_codes == ("5207",)
+
+
 def test_amount_bucket_is_a_feature():
     features = extract_features("家賃 支払", Decimal("150000"))
     assert "amt:5" in features

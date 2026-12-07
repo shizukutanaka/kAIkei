@@ -683,6 +683,9 @@ class NotificationPreference(Base):
 class BankStatementLine(Base):
     """銀行明細（入出金・振込人カナ・消込フラグ）。"""
     __tablename__ = "bank_statement_lines"
+    __table_args__ = (
+        UniqueConstraint("company_id", "dedupe_key", name="uq_bank_statement_lines_company_dedupe_key"),
+    )
 
     bank_statement_line_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.tenant_id"), nullable=False)
@@ -701,6 +704,9 @@ class BankStatementLine(Base):
     )
     reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source: Mapped[str] = mapped_column(String(30), default="csv", nullable=False)
+    # 日付・摘要・方向・金額・同一ファイル内出現回数から作る二重取り込み防止キー。
+    # 既存行・CSV以外の経路では NULL を許容する（PostgreSQL の UNIQUE は NULL を区別する）。
+    dedupe_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

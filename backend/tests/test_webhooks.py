@@ -178,6 +178,13 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("fec0::ffff") is True
         assert is_unsafe_ip("2001:4860:4860::8888") is False
 
+    def test_ipv6_documentation_prefix_unsafe(self):
+        # 3fff::/20 はRFC 9637の文書用プレフィックス。
+        # Pythonのis_private/is_globalでは公開扱いされるため明示判定の回帰テスト。
+        assert is_unsafe_ip("3fff::1") is True
+        assert is_unsafe_ip("3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff") is True
+        assert is_unsafe_ip("3fff:1000::") is False
+
 
 class TestValidateWebhookUrlScheme:
     def test_http_and_https_allowed(self):

@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from app.services.bank_reconciliation import (
     decode_statement_bytes,
+    import_keys_for_rows,
     parse_bank_csv,
     parse_bank_csv_detailed,
 )
@@ -141,3 +142,33 @@ class TestColumnVariations:
     def test_parse_bank_csv_compat_returns_only_rows(self):
         rows = parse_bank_csv(HEADER + "2026/04/15,1000,,5000,入金,テスト\nBAD,1,,2,x,y\n")
         assert len(rows) == 1
+
+
+class TestImportKeys:
+    def test_identical_rows_in_one_file_get_distinct_keys(self):
+        csv_text = HEADER + (
+            "2026/04/15,,1100,5000,コピー用紙,\n"
+            "2026/04/15,,1100,3900,コピー用紙,\n"
+        )
+        rows = parse_bank_csv_detailed(csv_text).rows
+        assert len(rows) == 2
+
+        keys = import_keys_for_rows(rows)
+
+        assert len(keys) == 2
+        assert len(set(keys)) == 2  # 出現回数が入るので正当な2件を誤判定しない
+        assert all(len(key) == 64 for key in keys)
+
+    def test_same_file_produces_the_same_key_set_on_reimport(self):
+        csv_text = HEADER + (
+            "2026/04/15,,1100,5000,コピー用紙,\n"
+            "2026/04/15,,1100,3900,コピー用紙,\n"
+        )
+        first = import_keys_for_rows(parse_bank_csv_detailed(csv_text).rows)
+        second = import_keys_for_rows(parse_bank_csv_detailed(csv_text).rows)
+        assert first == second
+
+    def test_amount_scale_does_not_change_the_key(self):
+        a = parse_bank_csv_detailed(HEADER + "2026/04/15,,1100,5000,コピー用紙,\n").rows
+        b = parse_bank_csv_detailed(HEADER + "2026/04/15,,1100.00,5000,コピー用紙,\n").rows
+        assert import_keys_for_rows(a) == import_keys_for_rows(b)
