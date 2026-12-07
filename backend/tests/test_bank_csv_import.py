@@ -149,10 +149,11 @@ class TestColumnVariations:
         assert result.rows[0].amount == Decimal("300")
 
     def test_nonfinite_amount_is_reported(self):
-        result = parse_bank_csv_detailed(HEADER + "2026/04/15,NaN,300,5000,引落,テスト\n")
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,NaN,,5000,入金,テスト\n")
         assert result.rows == []
         assert len(result.skipped) == 1
         assert "入金額" in result.skipped[0].reason
+        assert "数値" in result.skipped[0].reason
 
     def test_no_amount_is_reported(self):
         result = parse_bank_csv_detailed(HEADER + "2026/04/15,,,5000,空,テスト\n")
