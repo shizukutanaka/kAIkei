@@ -252,10 +252,12 @@ def find_best_match(
 
 def _parse_amount_detail(raw: str) -> tuple[Decimal | None, bool]:
     # 全角数字・全角記号を半角へ寄せてから解釈する（銀行CSVには全角混じりがある）。
-    cleaned = unicodedata.normalize("NFKC", raw or "")
-    cleaned = cleaned.replace(",", "").replace("¥", "").strip()
-    if not cleaned:
+    normalized = unicodedata.normalize("NFKC", raw or "")
+    if not normalized.strip():
         return None, False
+    cleaned = normalized.replace(",", "").replace("¥", "").strip()
+    if not cleaned:
+        return None, True
     try:
         value = Decimal(cleaned)
     except InvalidOperation:

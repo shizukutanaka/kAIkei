@@ -131,10 +131,11 @@ class TestColumnVariations:
 
     def test_nonnumeric_deposit_does_not_fall_back_to_withdrawal(self):
         # 壊れた入金額を「空欄」と見なして出金として取り込むと、入出金が逆の仕訳になる。
-        result = parse_bank_csv_detailed(HEADER + "2026/04/15,abc,300,5000,引落,テスト\n")
-        assert result.rows == []
-        assert len(result.skipped) == 1
-        assert "入金額" in result.skipped[0].reason
+        for bad_cell in ("abc", "¥", '","'):
+            result = parse_bank_csv_detailed(HEADER + f"2026/04/15,{bad_cell},300,5000,引落,テスト\n")
+            assert result.rows == []
+            assert len(result.skipped) == 1
+            assert "入金額" in result.skipped[0].reason
 
     def test_nonnumeric_withdrawal_does_not_fall_back_to_deposit(self):
         result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000,abc,5000,入金,テスト\n")
