@@ -250,17 +250,25 @@ def find_best_match(
     return best[0], best[1]
 
 
-def _parse_amount(raw: str) -> Decimal | None:
+def _parse_amount_detail(raw: str) -> tuple[Decimal | None, bool]:
     # 全角数字・全角記号を半角へ寄せてから解釈する（銀行CSVには全角混じりがある）。
-    cleaned = unicodedata.normalize("NFKC", raw or "")
-    cleaned = cleaned.replace(",", "").replace("¥", "").strip()
+    normalized = unicodedata.normalize("NFKC", raw or "")
+    if not normalized.strip():
+        return None, False
+    cleaned = normalized.replace(",", "").replace("¥", "").strip()
     if not cleaned:
-        return None
+        return None, True
     try:
         value = Decimal(cleaned)
     except InvalidOperation:
-        return None
-    return value if value != 0 else None
+        return None, True
+    if not value.is_finite():
+        return None, True
+    return (value if value != 0 else None), False
+
+
+def _parse_amount(raw: str) -> Decimal | None:
+    return _parse_amount_detail(raw)[0]
 
 
 def decode_statement_bytes(content: bytes) -> str:
@@ -398,8 +406,22 @@ def parse_bank_csv_detailed(
             skipped.append(SkippedRow(row_number, f"日付「{col(row, 'date')}」を解釈できませんでした"))
             continue
 
-        deposit = _parse_amount(col(row, "deposit")) if columns["deposit"] else None
-        withdrawal = _parse_amount(col(row, "withdrawal")) if columns["withdrawal"] else None
+        deposit_raw = col(row, "deposit") if columns["deposit"] else ""
+        withdrawal_raw = col(row, "withdrawal") if columns["withdrawal"] else ""
+        deposit, deposit_invalid = (
+            _parse_amount_detail(deposit_raw) if columns["deposit"] else (None, False)
+        )
+        withdrawal, withdrawal_invalid = (
+            _parse_amount_detail(withdrawal_raw) if columns["withdrawal"] else (None, False)
+        )
+        invalid_amounts: list[str] = []
+        if deposit_invalid:
+            invalid_amounts.append(f"入金額「{deposit_raw}」")
+        if withdrawal_invalid:
+            invalid_amounts.append(f"出金額「{withdrawal_raw}」")
+        if invalid_amounts:
+            skipped.append(SkippedRow(row_number, f"{'と'.join(invalid_amounts)}を数値として解釈できませんでした"))
+            continue
         if deposit is not None and withdrawal is not None:
             skipped.append(SkippedRow(row_number, "入金額と出金額の両方に金額があり、方向を決められませんでした"))
             continue
@@ -409,9 +431,13 @@ def parse_bank_csv_detailed(
             direction, amount = "withdrawal", abs(withdrawal)
         else:
             # 金額が1列だけの形式（カード明細など）は、区分列か符号で方向を決める。
-            single = _parse_amount(col(row, "amount")) if columns["amount"] else None
+            single_raw = col(row, "amount") if columns["amount"] else ""
+            single, single_invalid = _parse_amount_detail(single_raw) if columns["amount"] else (None, False)
             if single is None:
-                skipped.append(SkippedRow(row_number, "金額が読み取れませんでした"))
+                if single_invalid:
+                    skipped.append(SkippedRow(row_number, f"金額「{single_raw}」を数値として解釈できませんでした"))
+                else:
+                    skipped.append(SkippedRow(row_number, "金額が読み取れませんでした"))
                 continue
             direction_raw = unicodedata.normalize("NFKC", col(row, "direction")).strip().lower()
             direction = _DIRECTION_VALUES.get(direction_raw)

@@ -129,6 +129,33 @@ class TestColumnVariations:
         assert len(result.skipped) == 1
         assert "両方" in result.skipped[0].reason
 
+    def test_nonnumeric_deposit_does_not_fall_back_to_withdrawal(self):
+        # 壊れた入金額を「空欄」と見なして出金として取り込むと、入出金が逆の仕訳になる。
+        for bad_cell in ("abc", "¥", '","'):
+            result = parse_bank_csv_detailed(HEADER + f"2026/04/15,{bad_cell},300,5000,引落,テスト\n")
+            assert result.rows == []
+            assert len(result.skipped) == 1
+            assert "入金額" in result.skipped[0].reason
+
+    def test_nonnumeric_withdrawal_does_not_fall_back_to_deposit(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000,abc,5000,入金,テスト\n")
+        assert result.rows == []
+        assert len(result.skipped) == 1
+        assert "出金額" in result.skipped[0].reason
+
+    def test_zero_in_unused_amount_column_is_treated_as_empty(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,0,300,5000,引落,テスト\n")
+        assert result.skipped == []
+        assert result.rows[0].direction == "withdrawal"
+        assert result.rows[0].amount == Decimal("300")
+
+    def test_nonfinite_amount_is_reported(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,NaN,,5000,入金,テスト\n")
+        assert result.rows == []
+        assert len(result.skipped) == 1
+        assert "入金額" in result.skipped[0].reason
+        assert "数値" in result.skipped[0].reason
+
     def test_no_amount_is_reported(self):
         result = parse_bank_csv_detailed(HEADER + "2026/04/15,,,5000,空,テスト\n")
         assert result.rows == []
