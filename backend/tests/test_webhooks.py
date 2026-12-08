@@ -185,6 +185,14 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff") is True
         assert is_unsafe_ip("3fff:1000::") is False
 
+    def test_ipv6_orchidv2_prefix_unsafe(self):
+        # 2001:20::/28 はRFC 7343のORCHIDv2ホスト識別子空間。
+        # Pythonのis_private/is_globalでは公開扱いされるため明示判定の回帰テスト。
+        assert is_unsafe_ip("2001:20::1") is True
+        assert is_unsafe_ip("2001:2f:ffff:ffff:ffff:ffff:ffff:ffff") is True
+        assert is_unsafe_ip("2001:30::1") is False
+        assert is_unsafe_ip("2001:4860:4860::8888") is False
+
 
 class TestValidateWebhookUrlScheme:
     def test_http_and_https_allowed(self):
