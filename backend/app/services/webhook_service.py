@@ -136,7 +136,8 @@ def is_unsafe_ip(ip_str: str) -> bool:
     # ORCHIDv2(2001:20::/28, RFC 7343のホスト識別子空間)、DETs(2001:30::/28,
     # RFC 9374のドローン識別子空間)もPythonでは公開アドレス扱いされるため明示する。
     # anycast/service infrastructure向けのIANA special-purpose範囲、AS112-v4/v6
-    # (192.31.196.0/24, 2001:4:112::/48, RFC 7535)、AMT(192.52.193.0/24, 2001:3::/32,
+    # (192.31.196.0/24, 2001:4:112::/48, RFC 7535)、Direct Delegation AS112
+    # (192.175.48.0/24, 2620:4f:8000::/48, RFC 7534)、AMT(192.52.193.0/24, 2001:3::/32,
     # RFC 7450)、deprecated 6to4 relay anycast(192.88.99.0/24, RFC 7526)、
     # PCP/TURN anycast(192.0.0.9/32, 192.0.0.10/32, 2001:1::1/128, 2001:1::2/128,
     # RFC 7723/RFC 8155)も利用者が運用する通常のwebhook receiverではないため明示する。
@@ -149,6 +150,7 @@ def is_unsafe_ip(ip_str: str) -> bool:
         or ip in ipaddress.ip_network("2001:20::/28")
         or ip in ipaddress.ip_network("2001:30::/28")
         or ip in ipaddress.ip_network("192.31.196.0/24")
+        or ip in ipaddress.ip_network("192.175.48.0/24")
         or ip in ipaddress.ip_network("192.52.193.0/24")
         or ip in ipaddress.ip_network("192.88.99.0/24")
         or ip in ipaddress.ip_network("192.0.0.9/32")
@@ -157,6 +159,7 @@ def is_unsafe_ip(ip_str: str) -> bool:
         or ip in ipaddress.ip_network("2001:1::2/128")
         or ip in ipaddress.ip_network("2001:3::/32")
         or ip in ipaddress.ip_network("2001:4:112::/48")
+        or ip in ipaddress.ip_network("2620:4f:8000::/48")
         or ip.is_private
         or ip.is_loopback
         or ip.is_link_local

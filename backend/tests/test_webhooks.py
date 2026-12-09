@@ -214,6 +214,13 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("192.31.195.255") is False
         assert is_unsafe_ip("192.31.197.0") is False
 
+        # Direct Delegation AS112 Service (RFC 7534): 同じAS112 anycast DNS sink infrastructure。
+        assert is_unsafe_ip("192.175.48.0") is True
+        assert is_unsafe_ip("192.175.48.1") is True
+        assert is_unsafe_ip("192.175.48.255") is True
+        assert is_unsafe_ip("192.175.47.255") is False
+        assert is_unsafe_ip("192.175.49.0") is False
+
         # AMT (RFC 7450): relay discovery addressは .1、残りはfuture use reserved。
         assert is_unsafe_ip("192.52.193.0") is True
         assert is_unsafe_ip("192.52.193.1") is True
@@ -254,6 +261,13 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("2001:4:112::") is True
         assert is_unsafe_ip("2001:4:112::1") is True
         assert is_unsafe_ip("2001:4:112:ffff:ffff:ffff:ffff:ffff") is True
+
+        # Direct Delegation AS112 Service (RFC 7534): 直外は公開制御値として使える。
+        assert is_unsafe_ip("2620:4f:8000::") is True
+        assert is_unsafe_ip("2620:4f:8000::1") is True
+        assert is_unsafe_ip("2620:4f:8000:ffff:ffff:ffff:ffff:ffff") is True
+        assert is_unsafe_ip("2620:4f:7fff:ffff:ffff:ffff:ffff:ffff") is False
+        assert is_unsafe_ip("2620:4f:8001::") is False
 
         # これらの直外は2001::/23内で既存判定により unsafe になるため、公開制御値は
         # /23外のAPNIC割当側を使う。
