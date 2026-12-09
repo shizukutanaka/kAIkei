@@ -16,6 +16,7 @@ import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, TypeAlias
 from urllib.parse import urlparse, urlsplit
 from urllib.request import getproxies
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 BACKOFF_BASE_SECONDS = 60
 BACKOFF_MAX_SECONDS = 3600
 DELIVERY_TIMEOUT_SECONDS = 10.0
+FAILOVER_CONNECT_BUDGET_SECONDS = DELIVERY_TIMEOUT_SECONDS
 
 SIGNATURE_HEADER = "X-Kaikei-Signature"
 TIMESTAMP_HEADER = "X-Kaikei-Timestamp"
@@ -311,18 +313,33 @@ async def _post_with_verified_failover(
 
     ConnectError/ConnectTimeoutはリクエスト本文を送る前の失敗なので、次の
     検証済みアドレスへ送っても重複配信にはならない。HTTP応答やTLS後の送受信
-    失敗ではfailoverしない。
+    失敗ではfailoverしない。逐次failoverの接続待ちは全体で
+    FAILOVER_CONNECT_BUDGET_SECONDSを超えないよう、残りbudgetを次のconnect
+    timeoutへ引き継ぐ。
     """
+    started_at = monotonic()
+    last_connect_failure: httpx.ConnectError | httpx.ConnectTimeout | None = None
     last_index = len(pinned_url.connect_urls) - 1
     for index, connect_url in enumerate(pinned_url.connect_urls):
+        remaining_connect_budget = FAILOVER_CONNECT_BUDGET_SECONDS - (monotonic() - started_at)
+        if remaining_connect_budget <= 0:
+            raise httpx.ConnectTimeout(
+                "Webhook failover connect budget exhausted"
+            ) from last_connect_failure
+        timeout = httpx.Timeout(
+            DELIVERY_TIMEOUT_SECONDS,
+            connect=min(DELIVERY_TIMEOUT_SECONDS, remaining_connect_budget),
+        )
         try:
             return await client.post(
                 connect_url,
                 content=content,
                 headers=headers,
                 extensions=extensions,
+                timeout=timeout,
             )
-        except (httpx.ConnectError, httpx.ConnectTimeout):
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            last_connect_failure = exc
             if index == last_index:
                 raise
             logger.info(
