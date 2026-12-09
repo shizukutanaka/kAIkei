@@ -36,6 +36,25 @@ BACKOFF_MAX_SECONDS = 3600
 DELIVERY_TIMEOUT_SECONDS = 10.0
 FAILOVER_CONNECT_BUDGET_SECONDS = DELIVERY_TIMEOUT_SECONDS
 
+# 配信全体のwall-clock deadline（秒）。配信の生成時刻(created_at)からこの秒数を
+# 超えた配信は、それ以上試行せず "failed" として確定する。
+#
+# 根拠: 既定の再試行スケジュール（max_attempts=5、バックオフ60/120/240/480秒）は
+# ジッター最大(×1.2)でも待機合計1080秒＋試行時間(名前解決10秒＋リクエスト10秒)×5
+# で約19分に収まる。deadlineはその約3倍の3600秒とし、既定スケジュールの運用では
+# 絶対に先に発火しない（低速・一時停止中の正当なreceiverを切り捨てない）。
+# deadlineが効くのは、max_attemptsやバックオフ定数の変更でスケジュール自体が
+# 伸びた場合と、ワーカー長時間停止後に古いpending配信を処理する場合のみで、
+# 「生成から1時間を超えたイベントは配信しない」という仕様上の外枠を与える。
+# なおreplay_deliveryはattempt_countをリセットするが生成時刻は変えないため、
+# deadline超過後の再キューは次回試行時に即failedとなる（鮮度切れイベントの
+# 再送を防ぐ意図的な帰結）。
+DELIVERY_DEADLINE_SECONDS = 3600.0
+# 1試行内の名前解決＋ピン留めに許す上限（秒）。従来はコード上の上限が無く、
+# リゾルバのハングが試行全体（ひいては逐次処理するワーカーバッチ）を
+# 無制限に引き延ばし得たため、リクエスト側と同じ10秒で頭打ちにする。
+DELIVERY_RESOLUTION_TIMEOUT_SECONDS = DELIVERY_TIMEOUT_SECONDS
+
 SIGNATURE_HEADER = "X-Kaikei-Signature"
 TIMESTAMP_HEADER = "X-Kaikei-Timestamp"
 EVENT_HEADER = "X-Kaikei-Event"
@@ -100,6 +119,24 @@ def compute_backoff_seconds(attempt: int) -> int:
     if attempt < 1:
         attempt = 1
     return min(BACKOFF_BASE_SECONDS * (2 ** (attempt - 1)), BACKOFF_MAX_SECONDS)
+
+
+def is_delivery_expired(
+    created_at: datetime | None,
+    now: datetime,
+    deadline_seconds: float = DELIVERY_DEADLINE_SECONDS,
+) -> bool:
+    """配信全体のdeadline（生成時刻＋deadline_seconds）をnowが過ぎているか判定する。
+
+    created_atがNone（生成時刻不明）の場合は期限切れとみなさない。実DB行は
+    server_defaultで必ず生成時刻を持つため、これはテスト用ダブル等への防御。
+    タイムゾーンなしのcreated_atはUTCとして解釈する。
+    """
+    if created_at is None:
+        return False
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return now >= created_at + timedelta(seconds=deadline_seconds)
 
 
 def event_matches(subscribed_events: list[str], event_type: str) -> bool:
@@ -507,6 +544,9 @@ async def attempt_delivery(
 
     2xx応答で "delivered"、それ以外は試行回数を加算し、上限未満なら
     指数バックオフでnext_retry_atを設定、上限到達で "failed" とする。
+    配信全体のdeadline（生成時刻＋DELIVERY_DEADLINE_SECONDS）を過ぎた配信は
+    試行せず "failed" とし、次回再試行時刻がdeadlineを超える場合も
+    再試行を積まず "failed" として確定する。
     """
     body = serialize_payload(delivery.payload)
     now = datetime.now(UTC)
@@ -517,11 +557,38 @@ async def attempt_delivery(
         TIMESTAMP_HEADER: str(timestamp),
         EVENT_HEADER: delivery.event_type,
     }
+    # 配信全体のdeadline判定: 生成からDELIVERY_DEADLINE_SECONDSを超えた配信は
+    # 試行自体を行わずfailedとして確定する（ワーカー長時間停止後の古い配信や、
+    # deadline超過後に再キューされた配信がここに該当する）。試行回数は加算しない。
+    created_at = getattr(delivery, "created_at", None)
+    if is_delivery_expired(created_at, now):
+        delivery.status = "failed"
+        delivery.next_retry_at = None
+        delivery.last_error = (
+            f"Delivery deadline exceeded ({DELIVERY_DEADLINE_SECONDS:g}s from creation)"
+        )
+        logger.warning(
+            "Webhook delivery %s exceeded delivery deadline; marking failed",
+            delivery.webhook_delivery_id,
+        )
+        await db.commit()
+        await db.refresh(delivery)
+        return False
+
     delivery.attempt_count += 1
 
     # 配信直前にもURL安全性を再検証する（DNSリバインディング対策。登録時チェックだけでは
     # 登録後にホスト名の解決結果が内部アドレスへ変化するケースを防げない）。
-    unsafe_reason, pinned_url = await resolve_and_pin_safe_url(endpoint.url)
+    # 名前解決には上限を設ける: リゾルバのハングで試行が無制限に伸びることを防ぐ。
+    resolution_timed_out = False
+    try:
+        unsafe_reason, pinned_url = await asyncio.wait_for(
+            resolve_and_pin_safe_url(endpoint.url),
+            timeout=DELIVERY_RESOLUTION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        resolution_timed_out = True
+        unsafe_reason, pinned_url = None, None
     block_reason = unsafe_reason or ("Invalid webhook URL" if pinned_url is None else None)
     if (
         block_reason is None
@@ -531,7 +598,16 @@ async def attempt_delivery(
     ):
         block_reason = "HTTPS webhook delivery through an HTTP CONNECT proxy is unsupported"
 
-    if block_reason is not None:
+    if resolution_timed_out:
+        # 名前解決のタイムアウトは一時的な失敗として通常の再試行対象にする。
+        delivery.last_status_code = None
+        delivery.last_error = (
+            f"DNS resolution timed out after {DELIVERY_RESOLUTION_TIMEOUT_SECONDS:g}s"
+        )
+        logger.warning(
+            "Webhook delivery %s DNS resolution timed out", delivery.webhook_delivery_id
+        )
+    elif block_reason is not None:
         delivery.last_status_code = None
         delivery.last_error = f"Blocked: {block_reason}"
         logger.warning(
@@ -572,11 +648,26 @@ async def attempt_delivery(
         delivery.status = "failed"
         delivery.next_retry_at = None
     else:
-        delivery.status = "pending"
         backoff = compute_backoff_seconds(delivery.attempt_count)
         # 同時多発失敗時の再試行集中（thundering herd）を避けるため±20%のジッターを付与。
         jitter = random.uniform(0.8, 1.2)
-        delivery.next_retry_at = now + timedelta(seconds=int(backoff * jitter))
+        next_retry_at = now + timedelta(seconds=int(backoff * jitter))
+        if is_delivery_expired(created_at, next_retry_at):
+            # 次回再試行がdeadlineを超える場合は、実行されない再試行を積まず
+            # その場でfailedとして確定する。
+            delivery.status = "failed"
+            delivery.next_retry_at = None
+            if delivery.last_error:
+                delivery.last_error = (
+                    f"{delivery.last_error} (delivery deadline reached; no further retries)"
+                )[:500]
+            logger.info(
+                "Webhook delivery %s reached delivery deadline; marking failed",
+                delivery.webhook_delivery_id,
+            )
+        else:
+            delivery.status = "pending"
+            delivery.next_retry_at = next_retry_at
     await db.commit()
     await db.refresh(delivery)
     return False

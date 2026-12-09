@@ -1,14 +1,19 @@
 
 import asyncio
 import socket
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from app.services import webhook_service
 from app.services.webhook_service import (
     BACKOFF_MAX_SECONDS,
+    DELIVERY_DEADLINE_SECONDS,
+    DELIVERY_RESOLUTION_TIMEOUT_SECONDS,
+    DELIVERY_TIMEOUT_SECONDS,
     build_event_payload,
     compute_backoff_seconds,
     event_matches,
+    is_delivery_expired,
     is_unsafe_ip,
     resolve_and_check_safe,
     resolve_and_pin_safe_url,
@@ -837,3 +842,171 @@ class TestPinnedDelivery:
         assert ok is False
         assert connect_targets == [("8.8.8.8", 18080)]
         assert connect_resolution_calls == []
+
+
+class TestDeliveryDeadline:
+    """配信全体のwall-clock deadline（生成時刻＋DELIVERY_DEADLINE_SECONDS）。
+
+    時刻は固定値か「現在時刻からの相対オフセット」で与え、実時間で待つ
+    テストは入れない。名前解決タイムアウトは上限0秒＋完了しないリゾルバで
+    即座に打ち切られる形で再現する。
+    """
+
+    def test_not_expired_before_deadline(self):
+        created = datetime(2026, 1, 1, tzinfo=UTC)
+        just_before = created + timedelta(seconds=DELIVERY_DEADLINE_SECONDS - 1)
+        assert is_delivery_expired(created, just_before) is False
+
+    def test_expired_at_and_after_deadline(self):
+        created = datetime(2026, 1, 1, tzinfo=UTC)
+        at_deadline = created + timedelta(seconds=DELIVERY_DEADLINE_SECONDS)
+        assert is_delivery_expired(created, at_deadline) is True
+        assert is_delivery_expired(created, at_deadline + timedelta(hours=1)) is True
+
+    def test_unknown_creation_time_never_expires(self):
+        assert is_delivery_expired(None, datetime(2026, 1, 1, tzinfo=UTC)) is False
+
+    def test_naive_creation_time_treated_as_utc(self):
+        created = datetime(2026, 1, 1)  # タイムゾーンなしはUTCとして解釈する
+        after = datetime(2026, 1, 2, tzinfo=UTC)
+        assert is_delivery_expired(created, after) is True
+
+    def test_default_schedule_fits_within_deadline(self):
+        # 既定スケジュール（max_attempts=5）が最悪ケース（ジッター最大・
+        # 名前解決とリクエストが毎回上限まで消費）でもdeadline内に収まり、
+        # deadlineが正当な再試行を切り捨てないことを数値で固定する。
+        worst_wait = sum(compute_backoff_seconds(a) * 1.2 for a in range(1, 5))
+        worst_attempt = DELIVERY_RESOLUTION_TIMEOUT_SECONDS + DELIVERY_TIMEOUT_SECONDS
+        worst_total = worst_wait + 5 * worst_attempt
+        assert worst_total < DELIVERY_DEADLINE_SECONDS
+        assert 2 * worst_total <= DELIVERY_DEADLINE_SECONDS
+
+    async def test_expired_delivery_fails_without_attempting(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+
+        async def forbidden_resolver(hostname, port):
+            raise AssertionError("expired delivery must not resolve or send")
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", forbidden_resolver)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+        delivery.max_attempts = 5
+        delivery.created_at = datetime.now(UTC) - timedelta(
+            seconds=DELIVERY_DEADLINE_SECONDS + 60
+        )
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert delivery.status == "failed"
+        assert delivery.next_retry_at is None
+        assert delivery.attempt_count == 0  # 試行していないので加算されない
+        assert "deadline" in delivery.last_error
+
+    async def test_retry_beyond_deadline_fails_immediately(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        _patch_public_resolver(monkeypatch)
+
+        class _ServerErrorClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return SimpleNamespace(status_code=500)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _ServerErrorClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+        delivery.max_attempts = 5
+        # 残り30秒では最短のバックオフ（60秒×0.8=48秒）でも次回がdeadlineを超える。
+        delivery.created_at = datetime.now(UTC) - timedelta(
+            seconds=DELIVERY_DEADLINE_SECONDS - 30
+        )
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert delivery.status == "failed"
+        assert delivery.next_retry_at is None
+        assert "HTTP 500" in delivery.last_error
+        assert "deadline" in delivery.last_error
+
+    async def test_retry_within_deadline_stays_pending(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        _patch_public_resolver(monkeypatch)
+
+        class _ServerErrorClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return SimpleNamespace(status_code=500)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _ServerErrorClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+        delivery.max_attempts = 5
+        delivery.created_at = datetime.now(UTC)
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert delivery.status == "pending"
+        assert delivery.next_retry_at is not None
+        assert delivery.last_error == "HTTP 500"
+
+    async def test_resolution_timeout_is_retryable_failure(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+
+        async def hanging_resolver(hostname, port):
+            await asyncio.sleep(3600)
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", hanging_resolver)
+        # 上限0秒で即座に打ち切る（実時間では待たない）。
+        monkeypatch.setattr(webhook_service, "DELIVERY_RESOLUTION_TIMEOUT_SECONDS", 0.0)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+        delivery.max_attempts = 5
+        delivery.created_at = datetime.now(UTC)
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert delivery.status == "pending"  # 一時的失敗として再試行対象
+        assert delivery.next_retry_at is not None
+        assert delivery.attempt_count == 1
+        assert "DNS resolution timed out" in delivery.last_error
+
+    async def test_fresh_delivery_with_created_at_delivers(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        _patch_public_resolver(monkeypatch)
+
+        class _OkClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return SimpleNamespace(status_code=200)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _OkClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+        delivery.created_at = datetime.now(UTC)
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is True
+        assert delivery.status == "delivered"
