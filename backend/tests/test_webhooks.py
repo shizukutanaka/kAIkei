@@ -1,4 +1,9 @@
 
+import asyncio
+import socket
+from types import SimpleNamespace
+
+from app.services import webhook_service
 from app.services.webhook_service import (
     BACKOFF_MAX_SECONDS,
     build_event_payload,
@@ -6,6 +11,7 @@ from app.services.webhook_service import (
     event_matches,
     is_unsafe_ip,
     resolve_and_check_safe,
+    resolve_and_pin_safe_url,
     serialize_payload,
     sign_payload,
     validate_webhook_url_scheme,
@@ -337,3 +343,203 @@ class TestResolveAndCheckSafe:
 
         reason = await resolve_and_check_safe("https://does-not-exist.invalid/hook", resolver=resolver)
         assert reason is not None
+
+    async def test_empty_resolution_blocked(self):
+        async def resolver(hostname, port):
+            return []
+
+        reason = await resolve_and_check_safe("https://example.com/hook", resolver=resolver)
+        assert reason is not None
+
+
+class TestResolveAndPinSafeUrl:
+    async def test_ipv4_pin_preserves_host_header_port_and_sni(self):
+        reason, pinned = await resolve_and_pin_safe_url(
+            "https://example.com:8443/hook?q=1", resolver=_FakeResolver(["8.8.8.8"])
+        )
+        assert reason is None
+        assert pinned is not None
+        assert pinned.connect_url == "https://8.8.8.8:8443/hook?q=1"
+        assert pinned.host_header == "example.com:8443"
+        assert pinned.sni_hostname == "example.com"
+
+    async def test_ipv6_pin_is_bracketed_in_connect_url(self):
+        reason, pinned = await resolve_and_pin_safe_url(
+            "https://example.com/hook", resolver=_FakeResolver(["2001:4860:4860::8888"])
+        )
+        assert reason is None
+        assert pinned is not None
+        assert pinned.connect_url == "https://[2001:4860:4860::8888]/hook"
+        assert pinned.host_header == "example.com"
+        assert pinned.sni_hostname == "example.com"
+
+    async def test_unsafe_resolution_returns_no_pin(self):
+        reason, pinned = await resolve_and_pin_safe_url(
+            "https://example.com/hook", resolver=_FakeResolver(["127.0.0.1"])
+        )
+        assert reason is not None
+        assert pinned is None
+
+
+class _FakeDeliveryDB:
+    async def commit(self):
+        pass
+
+    async def refresh(self, obj):
+        pass
+
+
+def _delivery_probe_objects(url: str):
+    delivery = SimpleNamespace(
+        webhook_delivery_id="probe-delivery",
+        payload={"probe": True},
+        event_type="probe.event",
+        attempt_count=0,
+        max_attempts=1,
+        last_status_code=None,
+        last_error=None,
+        status="pending",
+        delivered_at=None,
+        next_retry_at=None,
+    )
+    endpoint = SimpleNamespace(url=url, secret="probe-secret")
+    return delivery, endpoint
+
+
+def _patch_public_resolver(monkeypatch, address="8.8.8.8"):
+    async def resolver(hostname, port):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    monkeypatch.setattr(webhook_service, "_default_resolver", resolver)
+
+
+def _clear_proxy_env(monkeypatch):
+    for key in (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+class TestPinnedDelivery:
+    async def test_attempt_delivery_posts_to_pinned_url_with_original_host_and_sni(self, monkeypatch):
+        _patch_public_resolver(monkeypatch)
+        posted = {}
+        client_kwargs = {}
+
+        class _CaptureClient:
+            def __init__(self, *args, **kwargs):
+                client_kwargs.update(kwargs)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted["args"] = args
+                posted["kwargs"] = kwargs
+                return SimpleNamespace(status_code=200)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _CaptureClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com:8443/hook?q=1")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is True
+        assert posted["args"] == ("https://8.8.8.8:8443/hook?q=1",)
+        assert posted["kwargs"]["headers"]["Host"] == "example.com:8443"
+        assert posted["kwargs"]["extensions"] == {"sni_hostname": "example.com"}
+        assert client_kwargs["follow_redirects"] is False
+
+    async def test_normal_http_delivery_reaches_receiver_with_original_host(self, monkeypatch):
+        """正当な配信経路では、ピン留め後も実HTTP配信と元Hostヘッダーが維持される。"""
+        import anyio._core._sockets as anyio_sockets
+        from anyio._backends._asyncio import AsyncIOBackend
+
+        _clear_proxy_env(monkeypatch)
+
+        received = {}
+
+        async def handle(reader, writer):
+            header_bytes = await reader.readuntil(b"\r\n\r\n")
+            headers = {}
+            for line in header_bytes.decode("latin1").split("\r\n")[1:]:
+                if line:
+                    name, value = line.split(":", 1)
+                    headers[name.lower()] = value.strip()
+            body = await reader.readexactly(int(headers["content-length"]))
+            received["headers"] = headers
+            received["body"] = body
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        _patch_public_resolver(monkeypatch)
+
+        connect_resolution_calls = []
+
+        async def unexpected_connect_resolver(host, port_arg, *args, **kwargs):
+            connect_resolution_calls.append((host, port_arg))
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port_arg))]
+
+        monkeypatch.setattr(anyio_sockets, "getaddrinfo", unexpected_connect_resolver)
+
+        real_connect_tcp = AsyncIOBackend.connect_tcp
+
+        async def redirect_only_pinned_target_to_local(cls, host, port_arg, local_address=None):
+            if host != "8.8.8.8":
+                raise OSError(f"unexpected connect target: {host}")
+            return await real_connect_tcp("127.0.0.1", port_arg, local_address=local_address)
+
+        monkeypatch.setattr(AsyncIOBackend, "connect_tcp", classmethod(redirect_only_pinned_target_to_local))
+        delivery, endpoint = _delivery_probe_objects(f"http://example.com:{port}/hook")
+
+        try:
+            ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        assert ok is True
+        assert delivery.status == "delivered"
+        assert connect_resolution_calls == []
+        assert received["headers"]["host"] == f"example.com:{port}"
+        assert received["headers"]["x-kaikei-event"] == "probe.event"
+        assert received["body"] == serialize_payload({"probe": True})
+
+    async def test_attempt_delivery_does_not_reresolve_hostname_at_connect_time(self, monkeypatch):
+        """検査時の安全な解決結果へ接続し、接続時の危険な再解決を使わない。"""
+        import anyio._core._sockets as anyio_sockets
+        from anyio._backends._asyncio import AsyncIOBackend
+
+        _clear_proxy_env(monkeypatch)
+        _patch_public_resolver(monkeypatch)
+
+        connect_resolution_calls = []
+
+        async def dangerous_connect_resolver(host, port, *args, **kwargs):
+            connect_resolution_calls.append((host, port))
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+        monkeypatch.setattr(anyio_sockets, "getaddrinfo", dangerous_connect_resolver)
+
+        connect_targets = []
+
+        async def stop_before_network(cls, host, port, local_address=None):
+            connect_targets.append((host, port))
+            raise OSError("test stops before network access")
+
+        monkeypatch.setattr(AsyncIOBackend, "connect_tcp", classmethod(stop_before_network))
+        delivery, endpoint = _delivery_probe_objects("http://rebinding.example:18080/hook")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert connect_targets == [("8.8.8.8", 18080)]
+        assert connect_resolution_calls == []

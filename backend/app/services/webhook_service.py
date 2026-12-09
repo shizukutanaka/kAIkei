@@ -13,7 +13,10 @@ import ipaddress
 import json
 import logging
 import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any, TypeAlias
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
@@ -185,12 +188,75 @@ def validate_webhook_url_scheme(url: str) -> str | None:
     return None
 
 
-async def _default_resolver(hostname: str, port: int):
+_AddrInfo: TypeAlias = tuple[Any, ...]
+_WebhookResolver: TypeAlias = Callable[[str, int], Awaitable[list[_AddrInfo]]]
+
+
+async def _default_resolver(hostname: str, port: int) -> list[_AddrInfo]:
     """既定の名前解決（実DNS）。テストではこの関数をmonkeypatchして差し替える。"""
     return await asyncio.get_event_loop().getaddrinfo(hostname, port)
 
 
-async def resolve_and_check_safe(url: str, resolver=None) -> str | None:
+@dataclass(frozen=True)
+class PinnedWebhookUrl:
+    """検証済みアドレスへピン留めしたWebhook接続情報。"""
+
+    connect_url: str
+    host_header: str
+    sni_hostname: str | None
+
+
+async def resolve_and_pin_safe_url(
+    url: str, resolver: _WebhookResolver | None = None
+) -> tuple[str | None, PinnedWebhookUrl | None]:
+    """WebhookのURLを検証し、検証済みアドレスへ接続をピン留めした情報を返す。
+
+    安全性検査と実接続で別々に名前解決すると、その間にDNS応答が変化する
+    check-use gapが残る。ここで検証した先頭アドレスを接続先URLへ直接埋め込み、
+    HostヘッダーとTLSのSNI/証明書検証には元のホスト名を残す。
+
+    Returns:
+        (問題があれば理由文字列、なければNone, ピン留め接続情報)。
+    """
+    reason = validate_webhook_url_scheme(url)
+    if reason:
+        return reason, None
+    try:
+        parsed = urlparse(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        httpx_url = httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
+        return "Invalid webhook URL", None
+    resolve = resolver or _default_resolver
+    hostname = parsed.hostname
+    if hostname is None:
+        return "Webhook URL must include a hostname", None
+    try:
+        infos = await resolve(hostname, port)
+    except OSError:
+        return "Webhook URL hostname could not be resolved", None
+    if not infos:
+        return "Webhook URL hostname could not be resolved", None
+
+    addresses = []
+    for info in infos:
+        addr = info[4][0]
+        if is_unsafe_ip(addr):
+            return f"Webhook URL resolves to a disallowed address ({addr})", None
+        if addr not in addresses:
+            addresses.append(addr)
+
+    pinned_url = httpx_url.copy_with(host=addresses[0])
+    host_header = httpx_url.netloc.decode("ascii")
+    sni_hostname = httpx_url.raw_host.decode("ascii") if parsed.scheme == "https" else None
+    return None, PinnedWebhookUrl(
+        connect_url=str(pinned_url),
+        host_header=host_header,
+        sni_hostname=sni_hostname,
+    )
+
+
+async def resolve_and_check_safe(url: str, resolver: _WebhookResolver | None = None) -> str | None:
     """WebhookのURLがSSRF的に安全かを検証する（名前解決込み）。
 
     登録時・配信直前の双方で呼び出す。配信直前にも呼ぶのは、登録後に
@@ -203,21 +269,8 @@ async def resolve_and_check_safe(url: str, resolver=None) -> str | None:
     Returns:
         問題があれば理由文字列、なければNone。
     """
-    reason = validate_webhook_url_scheme(url)
-    if reason:
-        return reason
-    parsed = urlparse(url)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    resolve = resolver or _default_resolver
-    try:
-        infos = await resolve(parsed.hostname, port)
-    except OSError:
-        return "Webhook URL hostname could not be resolved"
-    for info in infos:
-        addr = info[4][0]
-        if is_unsafe_ip(addr):
-            return f"Webhook URL resolves to a disallowed address ({addr})"
-    return None
+    reason, _ = await resolve_and_pin_safe_url(url, resolver=resolver)
+    return reason
 
 
 # --- 非同期サービス（DB/ネットワーク依存） ----------------------------------
@@ -376,17 +429,27 @@ async def attempt_delivery(
 
     # 配信直前にもURL安全性を再検証する（DNSリバインディング対策。登録時チェックだけでは
     # 登録後にホスト名の解決結果が内部アドレスへ変化するケースを防げない）。
-    unsafe_reason = await resolve_and_check_safe(endpoint.url)
-    if unsafe_reason:
+    unsafe_reason, pinned_url = await resolve_and_pin_safe_url(endpoint.url)
+    if unsafe_reason or pinned_url is None:
+        block_reason = unsafe_reason or "Invalid webhook URL"
         delivery.last_status_code = None
-        delivery.last_error = f"Blocked: {unsafe_reason}"
+        delivery.last_error = f"Blocked: {block_reason}"
         logger.warning(
-            "Webhook delivery %s blocked (unsafe URL): %s", delivery.webhook_delivery_id, unsafe_reason
+            "Webhook delivery %s blocked (unsafe URL): %s", delivery.webhook_delivery_id, block_reason
         )
     else:
         try:
-            async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS) as client:
-                response = await client.post(endpoint.url, content=body, headers=headers)
+            request_headers = {**headers, "Host": pinned_url.host_header}
+            extensions = {}
+            if pinned_url.sni_hostname is not None:
+                extensions["sni_hostname"] = pinned_url.sni_hostname
+            async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS, follow_redirects=False) as client:
+                response = await client.post(
+                    pinned_url.connect_url,
+                    content=body,
+                    headers=request_headers,
+                    extensions=extensions,
+                )
             delivery.last_status_code = response.status_code
             if 200 <= response.status_code < 300:
                 delivery.status = "delivered"
