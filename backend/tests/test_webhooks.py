@@ -380,6 +380,19 @@ class TestResolveAndPinSafeUrl:
         assert reason is not None
         assert pinned is None
 
+    async def test_multi_address_resolution_preserves_all_verified_pins_in_order(self):
+        reason, pinned = await resolve_and_pin_safe_url(
+            "https://example.com:8443/hook", resolver=_FakeResolver(["8.8.8.8", "1.1.1.1", "8.8.8.8"])
+        )
+        assert reason is None
+        assert pinned is not None
+        assert pinned.connect_urls == (
+            "https://8.8.8.8:8443/hook",
+            "https://1.1.1.1:8443/hook",
+        )
+        assert pinned.connect_url == "https://8.8.8.8:8443/hook"
+        assert pinned.pinned_addresses == ("8.8.8.8", "1.1.1.1")
+
 
 class _FakeDeliveryDB:
     async def commit(self):
@@ -423,6 +436,7 @@ def _clear_proxy_env(monkeypatch):
 
 class TestPinnedDelivery:
     async def test_attempt_delivery_posts_to_pinned_url_with_original_host_and_sni(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
         _patch_public_resolver(monkeypatch)
         posted = {}
         client_kwargs = {}
@@ -452,6 +466,133 @@ class TestPinnedDelivery:
         assert posted["kwargs"]["headers"]["Host"] == "example.com:8443"
         assert posted["kwargs"]["extensions"] == {"sni_hostname": "example.com"}
         assert client_kwargs["follow_redirects"] is False
+
+    async def test_connect_failure_fails_over_only_within_verified_addresses(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+
+        async def resolver(hostname, port):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port)),
+            ]
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", resolver)
+        posted = []
+
+        class _FailFirstClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted.append((args, kwargs))
+                if len(posted) == 1:
+                    raise webhook_service.httpx.ConnectError("connect refused")
+                return SimpleNamespace(status_code=200)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _FailFirstClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com:8443/hook?q=1")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is True
+        assert delivery.status == "delivered"
+        assert [call[0][0] for call in posted] == [
+            "https://8.8.8.8:8443/hook?q=1",
+            "https://1.1.1.1:8443/hook?q=1",
+        ]
+        assert all(call[1]["headers"]["Host"] == "example.com:8443" for call in posted)
+        assert all(call[1]["extensions"] == {"sni_hostname": "example.com"} for call in posted)
+
+    async def test_http_error_response_does_not_fail_over_to_next_address(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+
+        async def resolver(hostname, port):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port)),
+            ]
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", resolver)
+        posted = []
+
+        class _StatusClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted.append(args[0])
+                return SimpleNamespace(status_code=500)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _StatusClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert posted == ["https://8.8.8.8/hook"]
+        assert delivery.last_status_code == 500
+
+    async def test_https_delivery_through_http_connect_proxy_is_fail_closed(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+        _patch_public_resolver(monkeypatch)
+        client_created = False
+
+        class _TrackingClient:
+            def __init__(self, *args, **kwargs):
+                nonlocal client_created
+                client_created = True
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _TrackingClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert client_created is False
+        assert "HTTP CONNECT proxy" in delivery.last_error
+        assert delivery.last_status_code is None
+
+    async def test_https_proxy_bypassed_for_all_pinned_addresses_still_delivers_directly(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+        monkeypatch.setenv("NO_PROXY", "8.8.8.8")
+        _patch_public_resolver(monkeypatch)
+        posted = []
+
+        class _CaptureClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted.append(args[0])
+                return SimpleNamespace(status_code=200)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _CaptureClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is True
+        assert posted == ["https://8.8.8.8/hook"]
 
     async def test_normal_http_delivery_reaches_receiver_with_original_host(self, monkeypatch):
         """正当な配信経路では、ピン留め後も実HTTP配信と元Hostヘッダーが維持される。"""
@@ -512,6 +653,70 @@ class TestPinnedDelivery:
         assert received["headers"]["host"] == f"example.com:{port}"
         assert received["headers"]["x-kaikei-event"] == "probe.event"
         assert received["body"] == serialize_payload({"probe": True})
+
+    async def test_real_http_delivery_fails_over_to_second_verified_address(self, monkeypatch):
+        """最初の検証済みアドレスが接続不能でも、2番目の検証済みアドレスで実HTTP配信できる。"""
+        import anyio._core._sockets as anyio_sockets
+        from anyio._backends._asyncio import AsyncIOBackend
+
+        _clear_proxy_env(monkeypatch)
+        received = 0
+
+        async def handle(reader, writer):
+            nonlocal received
+            header_bytes = await reader.readuntil(b"\r\n\r\n")
+            headers = {}
+            for line in header_bytes.decode("latin1").split("\r\n")[1:]:
+                if line:
+                    name, value = line.split(":", 1)
+                    headers[name.lower()] = value.strip()
+            await reader.readexactly(int(headers["content-length"]))
+            received += 1
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def resolver(hostname, port_arg):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port_arg)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port_arg)),
+            ]
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", resolver)
+
+        async def unexpected_connect_resolver(host, port_arg, *args, **kwargs):
+            raise AssertionError("pinned delivery must not resolve at connect time")
+
+        monkeypatch.setattr(anyio_sockets, "getaddrinfo", unexpected_connect_resolver)
+
+        real_connect_tcp = AsyncIOBackend.connect_tcp
+        connect_targets = []
+
+        async def fail_first_then_redirect_second(cls, host, port_arg, local_address=None):
+            connect_targets.append(host)
+            if host == "8.8.8.8":
+                raise OSError("first verified address is unreachable in probe")
+            if host != "1.1.1.1":
+                raise OSError(f"unexpected connect target: {host}")
+            return await real_connect_tcp("127.0.0.1", port_arg, local_address=local_address)
+
+        monkeypatch.setattr(AsyncIOBackend, "connect_tcp", classmethod(fail_first_then_redirect_second))
+        delivery, endpoint = _delivery_probe_objects(f"http://example.com:{port}/hook")
+
+        try:
+            ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        assert ok is True
+        assert delivery.status == "delivered"
+        assert connect_targets == ["8.8.8.8", "1.1.1.1"]
+        assert received == 1
 
     async def test_attempt_delivery_does_not_reresolve_hostname_at_connect_time(self, monkeypatch):
         """検査時の安全な解決結果へ接続し、接続時の危険な再解決を使わない。"""
