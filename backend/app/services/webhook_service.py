@@ -219,7 +219,7 @@ async def resolve_and_pin_safe_url(
     """WebhookのURLを検証し、検証済みアドレスへ接続をピン留めした情報を返す。
 
     安全性検査と実接続で別々に名前解決すると、その間にDNS応答が変化する
-    check-use gapが残る。ここで検証した先頭アドレスを接続先URLへ直接埋め込み、
+    check-use gapが残る。ここで検証した各アドレスを接続先URLへ直接埋め込み、
     HostヘッダーとTLSのSNI/証明書検証には元のホスト名を残す。
 
     Returns:
