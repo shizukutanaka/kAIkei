@@ -17,7 +17,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeAlias
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
+from urllib.request import getproxies
 from uuid import UUID, uuid4
 
 import httpx
@@ -201,9 +202,15 @@ async def _default_resolver(hostname: str, port: int) -> list[_AddrInfo]:
 class PinnedWebhookUrl:
     """検証済みアドレスへピン留めしたWebhook接続情報。"""
 
-    connect_url: str
+    connect_urls: tuple[str, ...]
+    pinned_addresses: tuple[str, ...]
     host_header: str
     sni_hostname: str | None
+
+    @property
+    def connect_url(self) -> str:
+        """後方互換と単一アドレス経路のための先頭接続URL。"""
+        return self.connect_urls[0]
 
 
 async def resolve_and_pin_safe_url(
@@ -246,14 +253,82 @@ async def resolve_and_pin_safe_url(
         if addr not in addresses:
             addresses.append(addr)
 
-    pinned_url = httpx_url.copy_with(host=addresses[0])
+    connect_urls = tuple(str(httpx_url.copy_with(host=address)) for address in addresses)
     host_header = httpx_url.netloc.decode("ascii")
     sni_hostname = httpx_url.raw_host.decode("ascii") if parsed.scheme == "https" else None
     return None, PinnedWebhookUrl(
-        connect_url=str(pinned_url),
+        connect_urls=connect_urls,
+        pinned_addresses=tuple(addresses),
         host_header=host_header,
         sni_hostname=sni_hostname,
     )
+
+
+def is_unsupported_https_proxy_active(pinned_url: PinnedWebhookUrl) -> bool:
+    """HTTPS webhookがHTTP CONNECT proxy経路になり、pinning後のTLS名検証が壊れるか判定する。
+
+    httpxは環境変数のproxyを既定で使う。httpx 0.28.1/httpcore 1.0.9の
+    HTTP CONNECT経路では、CONNECT先とtunnel後TLSのserver_hostnameの両方が
+    接続URLのhost（ここではpinned IP）になり、request extensionsの
+    sni_hostnameが使われない。元ホスト名をCONNECTへ戻すとproxy側DNSへ
+    解決を委ねてpinningを失うため、この構成はfail-closed対象とする。
+
+    NO_PROXYが "*" または全pinned addressの完全一致で bypass する場合は直接接続に
+    なるため対象外。それ以外のNO_PROXY記法はhttpxのURLPattern解釈とずれ得るため、
+    安全側にproxy経由とみなす。SOCKS proxyはhttpcoreがsni_hostnameをtunnel後TLSへ
+    使うため対象外。
+    """
+    try:
+        proxies = getproxies()
+    except Exception:  # proxy検出自体に失敗しても直接接続へfall backしない
+        return True
+    configured_proxy = proxies.get("https") or proxies.get("all")
+    if not configured_proxy:
+        return False
+    no_proxy_entries = [entry.strip() for entry in proxies.get("no", "").split(",")]
+    bypasses_all = "*" in no_proxy_entries or all(
+        host in no_proxy_entries for host in pinned_url.pinned_addresses
+    )
+    if bypasses_all:
+        return False
+    normalized = configured_proxy if "://" in configured_proxy else f"http://{configured_proxy}"
+    try:
+        scheme = urlsplit(normalized).scheme.lower()
+    except ValueError:
+        return True  # 不正なproxy指定でも直接接続へfallbackせず安全側に止める
+    return scheme in {"http", "https"}
+
+
+async def _post_with_verified_failover(
+    client: httpx.AsyncClient,
+    pinned_url: PinnedWebhookUrl,
+    *,
+    content: bytes,
+    headers: dict[str, str],
+    extensions: dict[str, str],
+) -> httpx.Response:
+    """検証済みアドレス群の中だけで、接続確立失敗時に次アドレスへfailoverする。
+
+    ConnectError/ConnectTimeoutはリクエスト本文を送る前の失敗なので、次の
+    検証済みアドレスへ送っても重複配信にはならない。HTTP応答やTLS後の送受信
+    失敗ではfailoverしない。
+    """
+    last_index = len(pinned_url.connect_urls) - 1
+    for index, connect_url in enumerate(pinned_url.connect_urls):
+        try:
+            return await client.post(
+                connect_url,
+                content=content,
+                headers=headers,
+                extensions=extensions,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if index == last_index:
+                raise
+            logger.info(
+                "Webhook connect to verified address failed; trying next verified address"
+            )
+    raise RuntimeError("pinned webhook URL had no connect addresses")
 
 
 async def resolve_and_check_safe(url: str, resolver: _WebhookResolver | None = None) -> str | None:
@@ -430,22 +505,33 @@ async def attempt_delivery(
     # 配信直前にもURL安全性を再検証する（DNSリバインディング対策。登録時チェックだけでは
     # 登録後にホスト名の解決結果が内部アドレスへ変化するケースを防げない）。
     unsafe_reason, pinned_url = await resolve_and_pin_safe_url(endpoint.url)
-    if unsafe_reason or pinned_url is None:
-        block_reason = unsafe_reason or "Invalid webhook URL"
+    block_reason = unsafe_reason or ("Invalid webhook URL" if pinned_url is None else None)
+    if (
+        block_reason is None
+        and pinned_url is not None
+        and pinned_url.sni_hostname is not None
+        and is_unsupported_https_proxy_active(pinned_url)
+    ):
+        block_reason = "HTTPS webhook delivery through an HTTP CONNECT proxy is unsupported"
+
+    if block_reason is not None:
         delivery.last_status_code = None
         delivery.last_error = f"Blocked: {block_reason}"
         logger.warning(
             "Webhook delivery %s blocked (unsafe URL): %s", delivery.webhook_delivery_id, block_reason
         )
     else:
+        if pinned_url is None:  # block_reasonが無い限り到達しない型上のガード
+            raise RuntimeError("pinned webhook URL missing without a block reason")
         try:
             request_headers = {**headers, "Host": pinned_url.host_header}
             extensions = {}
             if pinned_url.sni_hostname is not None:
                 extensions["sni_hostname"] = pinned_url.sni_hostname
             async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS, follow_redirects=False) as client:
-                response = await client.post(
-                    pinned_url.connect_url,
+                response = await _post_with_verified_failover(
+                    client,
+                    pinned_url,
                     content=body,
                     headers=request_headers,
                     extensions=extensions,

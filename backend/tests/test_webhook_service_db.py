@@ -33,6 +33,11 @@ def _no_real_dns(monkeypatch):
         return [(2, 1, 6, "", ("8.8.8.8", port))]
 
     monkeypatch.setattr(webhook_service, "_default_resolver", _always_public)
+    for key in (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 async def test_enqueue_and_deliver(db_session, seed_company, monkeypatch):
