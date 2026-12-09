@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any, TypeAlias
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 from urllib.request import getproxies
 from uuid import UUID, uuid4
 
@@ -303,39 +303,32 @@ async def resolve_and_pin_safe_url(
     )
 
 
-def is_unsupported_https_proxy_active(pinned_url: PinnedWebhookUrl) -> bool:
-    """HTTPS webhookがHTTP CONNECT proxy経路になり、pinning後のTLS名検証が壊れるか判定する。
+def env_proxy_configured() -> bool:
+    """環境にproxy設定（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY等）があるか判定する。
 
-    httpxは環境変数のproxyを既定で使う。httpx 0.28.1/httpcore 1.0.9の
-    HTTP CONNECT経路では、CONNECT先とtunnel後TLSのserver_hostnameの両方が
-    接続URLのhost（ここではpinned IP）になり、request extensionsの
-    sni_hostnameが使われない。元ホスト名をCONNECTへ戻すとproxy側DNSへ
-    解決を委ねてpinningを失うため、この構成はfail-closed対象とする。
+    Webhook配信は直接接続のみを仕様とし、環境のproxy設定は使わない
+    （attempt_deliveryがtrust_env=Falseでクライアントを作る）。この関数は
+    「設定があるのに効いていない」状態を運用者がログで気付けるようにする
+    警告専用で、配信の可否には使わない。
 
-    NO_PROXYが "*" または全pinned addressの完全一致で bypass する場合は直接接続に
-    なるため対象外。それ以外のNO_PROXY記法はhttpxのURLPattern解釈とずれ得るため、
-    安全側にproxy経由とみなす。SOCKS proxyはhttpcoreがsni_hostnameをtunnel後TLSへ
-    使うため対象外。
+    仕様判断の根拠（2026-12-09）: HTTP CONNECT proxyを正しく支えるには
+    「検証済みアドレスへのピン留め」と「TLSは元のホスト名で検証」を
+    トンネル越しにも保つ必要があるが、httpx 0.28.1/httpcore 1.0.9の
+    CONNECT経路はtunnel後TLSのserver_hostnameに接続URLのhost
+    （＝ピン留めしたIP）を固定で使い、request extensionsのsni_hostnameを
+    使わない（実測: プロキシには "CONNECT <pinned IP>:443" が届く）。
+    CONNECT先を元ホスト名へ戻せばproxy側のDNS解決に委ねることになり
+    ピン留めが崩れる。両立にはhttpcore内部への依存かCONNECT/TLSの
+    自前実装が要り、個人用の本ソフトには過剰なため採用しない。
+    なお従来の暗黙動作はスキームで不揃いだった（HTTPSはfail-closedで
+    遮断、平文HTTPはプロキシへ黙って転送、SOCKSは黙って許可）ため、
+    全スキーム一律で「proxy設定は無視し直接接続する」へ統一した。
     """
     try:
         proxies = getproxies()
-    except Exception:  # proxy検出自体に失敗しても直接接続へfall backしない
+    except Exception:  # 検出に失敗しても警告は出す側に倒す（配信自体は直接接続で不変）
         return True
-    configured_proxy = proxies.get("https") or proxies.get("all")
-    if not configured_proxy:
-        return False
-    no_proxy_entries = [entry.strip() for entry in proxies.get("no", "").split(",")]
-    bypasses_all = "*" in no_proxy_entries or all(
-        host in no_proxy_entries for host in pinned_url.pinned_addresses
-    )
-    if bypasses_all:
-        return False
-    normalized = configured_proxy if "://" in configured_proxy else f"http://{configured_proxy}"
-    try:
-        scheme = urlsplit(normalized).scheme.lower()
-    except ValueError:
-        return True  # 不正なproxy指定でも直接接続へfallbackせず安全側に止める
-    return scheme in {"http", "https"}
+    return bool(proxies.get("http") or proxies.get("https") or proxies.get("all"))
 
 
 async def _post_with_verified_failover(
@@ -590,13 +583,6 @@ async def attempt_delivery(
         resolution_timed_out = True
         unsafe_reason, pinned_url = None, None
     block_reason = unsafe_reason or ("Invalid webhook URL" if pinned_url is None else None)
-    if (
-        block_reason is None
-        and pinned_url is not None
-        and pinned_url.sni_hostname is not None
-        and is_unsupported_https_proxy_active(pinned_url)
-    ):
-        block_reason = "HTTPS webhook delivery through an HTTP CONNECT proxy is unsupported"
 
     if resolution_timed_out:
         # 名前解決のタイムアウトは一時的な失敗として通常の再試行対象にする。
@@ -616,12 +602,23 @@ async def attempt_delivery(
     else:
         if pinned_url is None:  # block_reasonが無い限り到達しない型上のガード
             raise RuntimeError("pinned webhook URL missing without a block reason")
+        if env_proxy_configured():
+            # Webhook配信は直接接続のみ（env_proxy_configuredのdocstring参照）。
+            # 環境にproxy設定があっても使わないことを運用者が気付けるよう警告する。
+            logger.warning(
+                "Proxy settings in the environment are ignored for webhook delivery; "
+                "connecting directly to the verified address"
+            )
         try:
             request_headers = {**headers, "Host": pinned_url.host_header}
             extensions = {}
             if pinned_url.sni_hostname is not None:
                 extensions["sni_hostname"] = pinned_url.sni_hostname
-            async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            # trust_env=False: 環境変数のproxy設定を一切使わず、検証済みアドレスへ
+            # 直接接続する（proxy経由に化ける経路を残さない）。
+            async with httpx.AsyncClient(
+                timeout=DELIVERY_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
+            ) as client:
                 response = await _post_with_verified_failover(
                     client,
                     pinned_url,

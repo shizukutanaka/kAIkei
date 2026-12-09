@@ -12,6 +12,7 @@ from app.services.webhook_service import (
     DELIVERY_TIMEOUT_SECONDS,
     build_event_payload,
     compute_backoff_seconds,
+    env_proxy_configured,
     event_matches,
     is_delivery_expired,
     is_unsafe_ip,
@@ -638,28 +639,135 @@ class TestPinnedDelivery:
         assert posted == ["https://8.8.8.8/hook"]
         assert delivery.last_status_code == 500
 
-    async def test_https_delivery_through_http_connect_proxy_is_fail_closed(self, monkeypatch):
+    async def test_https_delivery_ignores_proxy_env_and_connects_directly(self, monkeypatch, caplog):
+        """proxy設定がある環境でも、HTTPS配信はプロキシを経由せず検証済みアドレスへ直接接続する。
+
+        従来はHTTP CONNECT経由ではトンネル後のTLS名検証が壊れるためfail-closedで
+        遮断していたが、仕様を「proxy設定は無視し直接接続のみ」へ統一した
+        （env_proxy_configuredのdocstring参照）。遮断ではなく直接配信されることと、
+        クライアントがtrust_env=Falseで作られること、警告ログが出ることを固定する。
+        """
+        import logging
+
         _clear_proxy_env(monkeypatch)
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         _patch_public_resolver(monkeypatch)
-        client_created = False
+        posted = {}
+        client_kwargs = {}
 
-        class _TrackingClient:
+        class _CaptureClient:
             def __init__(self, *args, **kwargs):
-                nonlocal client_created
-                client_created = True
+                client_kwargs.update(kwargs)
 
-        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _TrackingClient)
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted["args"] = args
+                posted["kwargs"] = kwargs
+                return SimpleNamespace(status_code=200)
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _CaptureClient)
         delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
 
-        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+        with caplog.at_level(logging.WARNING, logger="app.services.webhook_service"):
+            ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
 
-        assert ok is False
-        assert client_created is False
-        assert "HTTP CONNECT proxy" in delivery.last_error
-        assert delivery.last_status_code is None
+        assert ok is True
+        assert client_kwargs["trust_env"] is False
+        assert posted["args"] == ("https://8.8.8.8/hook",)
+        assert posted["kwargs"]["extensions"] == {"sni_hostname": "example.com"}
+        assert "ignored for webhook delivery" in caplog.text
 
-    async def test_https_proxy_bypassed_for_all_pinned_addresses_still_delivers_directly(self, monkeypatch):
+    def test_env_proxy_configured_detects_proxy_settings(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        assert env_proxy_configured() is False
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+        assert env_proxy_configured() is True
+
+    def test_env_proxy_configured_ignores_no_proxy_only(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("NO_PROXY", "example.com")
+        assert env_proxy_configured() is False
+
+    async def test_http_delivery_with_proxy_env_reaches_receiver_directly(self, monkeypatch):
+        """HTTP_PROXY設定時でも、実HTTP配信はプロキシを経由せず受信側へ直接届く。
+
+        プロキシ側サーバーへの接続が1件も発生しないことと、受信側へ
+        元のHostヘッダーで届くことの両方を実ソケットで固定する。
+        trust_envが既定（True）へ戻るとプロキシへ接続しに行き、接続先
+        ガードで失敗するため、このテストが落ちて気付ける。
+        """
+        import anyio._core._sockets as anyio_sockets
+        from anyio._backends._asyncio import AsyncIOBackend
+
+        _clear_proxy_env(monkeypatch)
+        received = {}
+
+        async def handle(reader, writer):
+            header_bytes = await reader.readuntil(b"\r\n\r\n")
+            headers = {}
+            for line in header_bytes.decode("latin1").split("\r\n")[1:]:
+                if line:
+                    name, value = line.split(":", 1)
+                    headers[name.lower()] = value.strip()
+            body = await reader.readexactly(int(headers["content-length"]))
+            received["headers"] = headers
+            received["body"] = body
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        proxy_hits = []
+
+        async def proxy_handle(reader, writer):
+            proxy_hits.append(await reader.readline())
+            writer.close()
+
+        proxy_server = await asyncio.start_server(proxy_handle, "127.0.0.1", 0)
+        proxy_port = proxy_server.sockets[0].getsockname()[1]
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+
+        _patch_public_resolver(monkeypatch)
+
+        async def unexpected_connect_resolver(host, port_arg, *args, **kwargs):
+            raise AssertionError("pinned delivery must not resolve at connect time")
+
+        monkeypatch.setattr(anyio_sockets, "getaddrinfo", unexpected_connect_resolver)
+
+        real_connect_tcp = AsyncIOBackend.connect_tcp
+
+        async def redirect_only_pinned_target_to_local(cls, host, port_arg, local_address=None):
+            if host != "8.8.8.8":
+                raise OSError(f"unexpected connect target: {host}")
+            return await real_connect_tcp("127.0.0.1", port_arg, local_address=local_address)
+
+        monkeypatch.setattr(AsyncIOBackend, "connect_tcp", classmethod(redirect_only_pinned_target_to_local))
+        delivery, endpoint = _delivery_probe_objects(f"http://example.com:{port}/hook")
+
+        try:
+            ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+        finally:
+            server.close()
+            await server.wait_closed()
+            proxy_server.close()
+            await proxy_server.wait_closed()
+
+        assert ok is True
+        assert delivery.status == "delivered"
+        assert proxy_hits == []
+        assert received["headers"]["host"] == f"example.com:{port}"
+        assert received["body"] == serialize_payload({"probe": True})
+
+    async def test_https_delivery_with_proxy_and_no_proxy_env_still_delivers_directly(self, monkeypatch):
+        # proxy/NO_PROXYの組み合わせによらず直接配信される（直接接続のみの仕様）。
         _clear_proxy_env(monkeypatch)
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         monkeypatch.setenv("NO_PROXY", "8.8.8.8")
