@@ -204,6 +204,62 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("2001:200::") is False  # 2001::/23の外側にあるAPNIC割当側の公開制御値
         assert is_unsafe_ip("2001:4860:4860::8888") is False
 
+    def test_ipv4_special_service_anycast_ranges_unsafe(self):
+        # IANA special-purpose registry上の anycast/service infrastructure prefix。
+        # Pythonのis_private/is_globalでは公開扱いされるため明示判定の回帰テスト。
+        # AS112-v4 (RFC 7535): 先頭・BLACKHOLE anycast・末端と、直外の公開制御値。
+        assert is_unsafe_ip("192.31.196.0") is True
+        assert is_unsafe_ip("192.31.196.1") is True
+        assert is_unsafe_ip("192.31.196.255") is True
+        assert is_unsafe_ip("192.31.195.255") is False
+        assert is_unsafe_ip("192.31.197.0") is False
+
+        # AMT (RFC 7450): relay discovery addressは .1、残りはfuture use reserved。
+        assert is_unsafe_ip("192.52.193.0") is True
+        assert is_unsafe_ip("192.52.193.1") is True
+        assert is_unsafe_ip("192.52.193.255") is True
+        assert is_unsafe_ip("192.52.192.255") is False
+        assert is_unsafe_ip("192.52.194.0") is False
+
+        # Deprecated 6to4 relay anycast (RFC 7526): /24 は standards actionなしに再割当不可。
+        assert is_unsafe_ip("192.88.99.0") is True
+        assert is_unsafe_ip("192.88.99.1") is True
+        assert is_unsafe_ip("192.88.99.2") is True  # 6a44-relay anycastも同じ/24内
+        assert is_unsafe_ip("192.88.99.255") is True
+        assert is_unsafe_ip("192.88.98.255") is False
+        assert is_unsafe_ip("192.88.100.0") is False
+
+    def test_single_address_ipv4_service_anycast_unsafe(self):
+        # PCP/TURN discovery の well-known anycast single address (RFC 7723/RFC 8155)。
+        # 直近の192.0.0.8/.11は既存の192.0.0.0/24側判定で unsafe なため、
+        # 公開制御値はspecial-purpose /24の外側の192.0.1.xを使う。
+        assert is_unsafe_ip("192.0.0.9") is True
+        assert is_unsafe_ip("192.0.0.10") is True
+        assert is_unsafe_ip("192.0.0.8") is True  # 直外だが192.0.0.0/24側の既存判定で unsafe
+        assert is_unsafe_ip("192.0.0.11") is True  # 同上
+        assert is_unsafe_ip("192.0.1.0") is False
+        assert is_unsafe_ip("192.0.1.1") is False
+
+    def test_ipv6_special_service_anycast_ranges_unsafe(self):
+        # PCP/TURN discovery の well-known anycast single address (RFC 7723/RFC 8155)。
+        assert is_unsafe_ip("2001:1::1") is True
+        assert is_unsafe_ip("2001:1::2") is True
+
+        # AMT (RFC 7450): relay discovery addressは ::1、残りはfuture use reserved。
+        assert is_unsafe_ip("2001:3::") is True
+        assert is_unsafe_ip("2001:3::1") is True
+        assert is_unsafe_ip("2001:3:ffff:ffff:ffff:ffff:ffff") is True
+
+        # AS112-v6 (RFC 7535): BLACKHOLE anycast service prefix。
+        assert is_unsafe_ip("2001:4:112::") is True
+        assert is_unsafe_ip("2001:4:112::1") is True
+        assert is_unsafe_ip("2001:4:112:ffff:ffff:ffff:ffff:ffff") is True
+
+        # これらの直外は2001::/23内で既存判定により unsafe になるため、公開制御値は
+        # /23外のAPNIC割当側を使う。
+        assert is_unsafe_ip("2001:200::") is False
+        assert is_unsafe_ip("2001:4860:4860::8888") is False
+
 
 class TestValidateWebhookUrlScheme:
     def test_http_and_https_allowed(self):
