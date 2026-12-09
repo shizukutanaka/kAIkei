@@ -509,6 +509,95 @@ class TestPinnedDelivery:
         assert all(call[1]["headers"]["Host"] == "example.com:8443" for call in posted)
         assert all(call[1]["extensions"] == {"sni_hostname": "example.com"} for call in posted)
 
+    async def test_connect_timeouts_share_total_failover_budget(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+
+        async def resolver(hostname, port):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("9.9.9.9", port)),
+            ]
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", resolver)
+        clock = [0.0]
+        monkeypatch.setattr(webhook_service, "monotonic", lambda: clock[0])
+        posted = []
+        connect_timeouts = []
+
+        class _ConnectTimeoutClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted.append(args[0])
+                connect_timeouts.append(kwargs["timeout"].connect)
+                clock[0] += 6.0 if len(posted) == 1 else 4.0
+                raise webhook_service.httpx.ConnectTimeout("connect timed out")
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _ConnectTimeoutClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert posted == [
+            "https://8.8.8.8/hook",
+            "https://1.1.1.1/hook",
+        ]
+        assert connect_timeouts == [10.0, 4.0]
+        assert "failover connect budget exhausted" in delivery.last_error
+
+    async def test_fast_connect_failures_can_use_all_verified_addresses(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+
+        async def resolver(hostname, port):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("9.9.9.9", port)),
+            ]
+
+        monkeypatch.setattr(webhook_service, "_default_resolver", resolver)
+        clock = [0.0]
+        monkeypatch.setattr(webhook_service, "monotonic", lambda: clock[0])
+        posted = []
+        connect_timeouts = []
+
+        class _FastFailureClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                posted.append(args[0])
+                connect_timeouts.append(kwargs["timeout"].connect)
+                raise webhook_service.httpx.ConnectError("connect refused")
+
+        monkeypatch.setattr(webhook_service.httpx, "AsyncClient", _FastFailureClient)
+        delivery, endpoint = _delivery_probe_objects("https://example.com/hook")
+
+        ok = await webhook_service.attempt_delivery(_FakeDeliveryDB(), delivery, endpoint)
+
+        assert ok is False
+        assert posted == [
+            "https://8.8.8.8/hook",
+            "https://1.1.1.1/hook",
+            "https://9.9.9.9/hook",
+        ]
+        assert connect_timeouts == [10.0, 10.0, 10.0]
+
     async def test_http_error_response_does_not_fail_over_to_next_address(self, monkeypatch):
         _clear_proxy_env(monkeypatch)
 
