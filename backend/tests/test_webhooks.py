@@ -191,8 +191,17 @@ class TestIsUnsafeIp:
         assert is_unsafe_ip("2001:20::") is True
         assert is_unsafe_ip("2001:20::1") is True
         assert is_unsafe_ip("2001:2f:ffff:ffff:ffff:ffff:ffff:ffff") is True
-        assert is_unsafe_ip("2001:30::") is False
-        assert is_unsafe_ip("2001:30::1") is False
+        assert is_unsafe_ip("2001:4860:4860::8888") is False
+
+    def test_ipv6_dets_prefix_unsafe(self):
+        # 2001:30::/28 はRFC 9374のDETs（Drone Remote ID Protocol Entity Tags） prefix。
+        # non-routableな識別子アドレスであり、Pythonのis_private/is_globalでは公開扱いされるため
+        # 明示判定の回帰テスト。
+        assert is_unsafe_ip("2001:30::") is True
+        assert is_unsafe_ip("2001:30::1") is True
+        assert is_unsafe_ip("2001:3f:ffff:ffff:ffff:ffff:ffff:ffff") is True
+        assert is_unsafe_ip("2001:40::") is True  # 直外だが2001::/23側の既存判定で unsafe
+        assert is_unsafe_ip("2001:200::") is False  # 2001::/23の外側にあるAPNIC割当側の公開制御値
         assert is_unsafe_ip("2001:4860:4860::8888") is False
 
 
