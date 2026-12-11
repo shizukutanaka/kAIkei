@@ -166,6 +166,17 @@ class TestColumnVariations:
         assert len(result.rows) == 1
         assert result.skipped == []
 
+    def test_field_larger_than_csv_limit_raises_valueerror_with_reason(self):
+        # 131072バイトを超えるフィールドは csv.Error（field larger than field limit）
+        # を起こす。これを素通りさせるとエンドポイントでは理由のない500になり
+        # 取り込み全体が落ちるため、理由つきの ValueError へ変換して止める。
+        import pytest
+
+        huge_field = "x" * 140000
+        csv_text = HEADER + f"2026/04/15,1000,,5000,{huge_field},テスト\n"
+        with pytest.raises(ValueError, match="CSVファイルの形式が不正"):
+            parse_bank_csv_detailed(csv_text)
+
     def test_parse_bank_csv_compat_returns_only_rows(self):
         rows = parse_bank_csv(HEADER + "2026/04/15,1000,,5000,入金,テスト\nBAD,1,,2,x,y\n")
         assert len(rows) == 1
