@@ -368,7 +368,22 @@ def parse_bank_csv_detailed(
     column_map は canonical名（date/deposit/withdrawal/amount/direction/balance/
     description/counterparty）→ 実際のヘッダ名 の上書き。銀行・カード会社ごとの
     列名のばらつきを、利用者が自分のファイルに合わせて調整できるようにする。
+
+    csv.Error（1フィールドが131072バイトを超える場合を含むCSV構文エラー）は
+    ファイル形式の不正とみなし、理由つきの ValueError に変換して全体を止める。
+    巨大フィールドは正当な銀行明細には現れないため「その行だけ読み飛ばす」
+    扱いにはしない。
     """
+    try:
+        return _parse_bank_csv_rows(csv_text, column_map)
+    except csv.Error as e:
+        raise ValueError(f"CSVファイルの形式が不正です: {e}") from e
+
+
+def _parse_bank_csv_rows(
+    csv_text: str,
+    column_map: dict[str, str] | None = None,
+) -> BankCsvParseResult:
     reader = csv.DictReader(io.StringIO(csv_text))
     if not reader.fieldnames:
         return BankCsvParseResult(rows=[], skipped=[])

@@ -77,6 +77,8 @@ async def import_statement(
         )
     except bank_reconciliation.DuplicateBankImportError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     return BankImportResponse(
         imported=len(lines),
         lines=[BankStatementLineResponse.model_validate(line) for line in lines],
