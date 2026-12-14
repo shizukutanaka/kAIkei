@@ -9,6 +9,7 @@
 最後まで通ること自体の検証にもなる。
 """
 import asyncio
+import logging
 import os
 import re
 
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.db
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
 _SCRATCH_SUFFIX = "_migration_check"
+_MIGRATION_LOGGING_PROBE_LOGGER = logging.getLogger("app.services.webhook_service")
 
 
 def _scratch_name(url: str) -> str:
@@ -116,6 +118,14 @@ def test_migrations_apply_cleanly(migrated_schema):
     tables, _ = migrated_schema
     assert "alembic_version" in tables
     assert len(tables) > 20
+
+
+def test_migrations_do_not_disable_application_loggers(migrated_schema, caplog):
+    """マイグレーション実行後も既存のアプリケーションロガーが使えること。"""
+    assert not _MIGRATION_LOGGING_PROBE_LOGGER.disabled
+    with caplog.at_level(logging.WARNING, logger=_MIGRATION_LOGGING_PROBE_LOGGER.name):
+        _MIGRATION_LOGGING_PROBE_LOGGER.warning("migration logging isolation probe")
+    assert "migration logging isolation probe" in caplog.text
 
 
 def test_no_table_drift(migrated_schema):
