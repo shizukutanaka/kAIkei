@@ -83,7 +83,7 @@ async def _import(api, books, content=CSV):
     return await api.post(
         "/api/v1/journals/import/csv",
         params={"company_id": str(books["company_id"])},
-        files={"file": ("journals.csv", content.encode("utf-8"), "text/csv")},
+        files={"file": ("journals.csv", content.encode("utf-8") if isinstance(content, str) else content, "text/csv")},
         headers=_auth(books),
     )
 
@@ -199,3 +199,97 @@ async def test_a_nonfinite_amount_is_reported_not_imported(api, books, bad_amoun
     assert body["imported"] == 0, body
     assert len(body["errors"]) == 1, body
     assert "金額" in body["errors"][0]
+
+
+async def test_shift_jis_csv_is_imported(api, books):
+    """日本の会計CSVで一般的なShift_JISでも、理由のない500にならず取り込める。"""
+    content = "取引日,借方勘目,貸方勘目,摘要,金額\n2026-06-15,現金,売上,Shift_JIS売上,3000\n".encode("cp932")
+
+    res = await _import(api, books, content=content)
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 1, body
+    assert body["errors"] == [], body
+
+
+async def test_header_only_csv_returns_zero_rows_instead_of_500(api, books):
+    """データ行の無いCSVでも内部変数不足で落ちない。"""
+    res = await _import(api, books, content="取引日,借方勘目,貸方勘目,摘要,金額\n")
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 0
+    assert body["errors"] == []
+    assert body["total_rows"] == 0
+
+
+async def test_short_row_is_reported_instead_of_500(api, books):
+    """列不足で None が入った1行が、取り込み全体を止めない。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,金額なし\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 0
+    assert len(body["errors"]) == 1
+    assert "必須項目" in body["errors"][0]
+
+
+async def test_field_larger_than_csv_limit_returns_400(api, books):
+    """CSV構文として壊れたファイルは500ではなく理由つきの400で止める。"""
+    huge_summary = "x" * 140000
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        f"2026-06-15,現金,売上,{huge_summary},1000\n"
+    ))
+
+    assert res.status_code == 400, res.text
+    assert "CSV" in res.json()["detail"]
+
+
+async def test_upload_over_configured_limit_returns_413(api, books, monkeypatch):
+    """アップロード上限は仕様どおりサーバ側で効く（テストでは上限だけ縮める）。"""
+    from app.core import csv_input
+
+    monkeypatch.setattr(csv_input, "MAX_CSV_UPLOAD_BYTES", 64)
+    content = (
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,上限確認のための長い摘要,1000\n"
+    ).encode()
+    assert len(content) > 64
+
+    res = await _import(api, books, content=content)
+
+    assert res.status_code == 413, res.text
+    assert "50MB" in res.json()["detail"] or "上限" in res.json()["detail"]
+
+
+async def test_amount_with_more_than_four_decimal_places_is_reported_not_rounded(api, books):
+    """仕訳金額は numeric(15,4)。小数5桁以上を通すとDBで黙って丸められる。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,丸められる金額,1000.12345\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 0, body
+    assert len(body["errors"]) == 1, body
+    assert "小数" in body["errors"][0]
+
+
+async def test_amount_beyond_numeric_15_4_is_reported_not_500(api, books):
+    """numeric(15,4)に入らない金額はDB例外ではなく行エラーとして返る。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,大きすぎる金額,100000000000\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 0, body
+    assert len(body["errors"]) == 1, body
+    assert "桁" in body["errors"][0]

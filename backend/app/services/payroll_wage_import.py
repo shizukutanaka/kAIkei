@@ -103,6 +103,8 @@ class PayrollWageImportService:
             wage = Decimal(token)
         except (ArithmeticError, ValueError) as exc:
             raise ValueError(f"invalid wage value: {value}") from exc
+        if not wage.is_finite():
+            raise ValueError("wage must be a finite number")
         if wage < 0:
             raise ValueError("wage must not be negative")
         return wage

@@ -12,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.csv_export import csv_document, csv_line
+from app.core.csv_input import (
+    CsvUploadTooLargeError,
+    decode_csv_bytes,
+    numeric_15_4_boundary_error,
+    read_csv_upload,
+)
 from app.core.database import get_db
 from app.core.deps import CurrentUser, require_permission, verified_company_id
 from app.core.rbac import Permission
@@ -746,8 +752,14 @@ async def import_journals_csv(
     期待するCSVヘッダー: 取引日,借方勘目,貸方勘目,摘要,金額
     （借方補助勘目,貸方補助勘目,税区分は任意）
     """
-    content = await file.read()
-    text = content.decode("utf-8-sig")  # BOM対応
+    try:
+        content = await read_csv_upload(file)
+    except CsvUploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
+    try:
+        text = decode_csv_bytes(content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     reader = csv.DictReader(StringIO(text))
     # Normalize header names (strip whitespace, handle variations)
@@ -795,79 +807,93 @@ async def import_journals_csv(
 
     imported = 0
     errors: list[str] = []
+    total_rows = 0
 
-    for i, row in enumerate(reader, start=2):  # row 1 is header
-        try:
-            raw_date = row[header_map["date"]].strip()
-            debit_name = row[header_map["debit_account"]].strip()
-            credit_name = row[header_map["credit_account"]].strip()
-            summary = row.get(header_map.get("summary", ""), "").strip() if header_map.get("summary") else ""
-            amount_str = row[header_map["amount"]].strip().replace(",", "").replace("¥", "")
+    try:
+        for i, row in enumerate(reader, start=2):  # row 1 is header
+            total_rows += 1
+            try:
+                raw_date_value = row.get(header_map["date"])
+                debit_value = row.get(header_map["debit_account"])
+                credit_value = row.get(header_map["credit_account"])
+                amount_value = row.get(header_map["amount"])
+                raw_date = raw_date_value.strip() if raw_date_value else ""
+                debit_name = debit_value.strip() if debit_value else ""
+                credit_name = credit_value.strip() if credit_value else ""
+                summary_value = row.get(header_map["summary"]) if header_map.get("summary") else ""
+                summary = summary_value.strip() if summary_value else ""
+                amount_str = amount_value.strip().replace(",", "").replace("¥", "") if amount_value else ""
 
-            if not raw_date or not debit_name or not credit_name or not amount_str:
-                errors.append(f"行{i}: 必須項目が空です")
+                if not raw_date or not debit_name or not credit_name or not amount_str:
+                    errors.append(f"行{i}: 必須項目が空です")
+                    continue
+
+                amount = Decimal(amount_str)
+                if not amount.is_finite():
+                    errors.append(f"行{i}: 金額は有限な数値である必要があります")
+                    continue
+                amount_error = numeric_15_4_boundary_error("金額", amount)
+                if amount_error:
+                    errors.append(f"行{i}: {amount_error}")
+                    continue
+                txn_date = date.fromisoformat(raw_date)
+
+                # Find accounts by name or code
+                debit_acct = acct_by_name.get(debit_name) or acct_by_code.get(debit_name)
+                credit_acct = acct_by_name.get(credit_name) or acct_by_code.get(credit_name)
+
+                if not debit_acct:
+                    errors.append(f"行{i}: 借方勘定科目「{debit_name}」が見つかりません")
+                    continue
+                if not credit_acct:
+                    errors.append(f"行{i}: 貸方勘定科目「{credit_name}」が見つかりません")
+                    continue
+
+                header = await insert_with_number(
+                    db,
+                    company_id,
+                    lambda number, txn_date=txn_date, summary=summary: JournalHeader(
+                        company_id=company_id,
+                        journal_number=number,
+                        transaction_date=txn_date,
+                        voucher_type="import",
+                        summary=summary,
+                        approval_status="draft",
+                        source_type="csv_import",
+                        created_by=current_user.user_id,
+                    ),
+                )
+
+                db.add(JournalLine(
+                    journal_header_id=header.journal_header_id,
+                    line_number=1,
+                    debit_credit="debit",
+                    account_id=debit_acct.account_id,
+                    amount=amount,
+                    description=summary,
+                ))
+                db.add(JournalLine(
+                    journal_header_id=header.journal_header_id,
+                    line_number=2,
+                    debit_credit="credit",
+                    account_id=credit_acct.account_id,
+                    amount=amount,
+                    description=summary,
+                ))
+
+                imported += 1
+            except (InvalidOperation, ValueError) as e:
+                errors.append(f"行{i}: {str(e)}")
                 continue
-
-            amount = Decimal(amount_str)
-            if not amount.is_finite():
-                errors.append(f"行{i}: 金額は有限な数値である必要があります")
-                continue
-            txn_date = date.fromisoformat(raw_date)
-
-            # Find accounts by name or code
-            debit_acct = acct_by_name.get(debit_name) or acct_by_code.get(debit_name)
-            credit_acct = acct_by_name.get(credit_name) or acct_by_code.get(credit_name)
-
-            if not debit_acct:
-                errors.append(f"行{i}: 借方勘定科目「{debit_name}」が見つかりません")
-                continue
-            if not credit_acct:
-                errors.append(f"行{i}: 貸方勘定科目「{credit_name}」が見つかりません")
-                continue
-
-            header = await insert_with_number(
-                db,
-                company_id,
-                lambda number, txn_date=txn_date, summary=summary: JournalHeader(
-                    company_id=company_id,
-                    journal_number=number,
-                    transaction_date=txn_date,
-                    voucher_type="import",
-                    summary=summary,
-                    approval_status="draft",
-                    source_type="csv_import",
-                    created_by=current_user.user_id,
-                ),
-            )
-
-            db.add(JournalLine(
-                journal_header_id=header.journal_header_id,
-                line_number=1,
-                debit_credit="debit",
-                account_id=debit_acct.account_id,
-                amount=amount,
-                description=summary,
-            ))
-            db.add(JournalLine(
-                journal_header_id=header.journal_header_id,
-                line_number=2,
-                debit_credit="credit",
-                account_id=credit_acct.account_id,
-                amount=amount,
-                description=summary,
-            ))
-
-            imported += 1
-        except (InvalidOperation, ValueError) as e:
-            errors.append(f"行{i}: {str(e)}")
-            continue
+    except csv.Error as e:
+        raise HTTPException(status_code=400, detail=f"CSVファイルの形式が不正です: {e}") from e
 
     await db.flush()
 
     return {
         "imported": imported,
         "errors": errors,
-        "total_rows": i,
+        "total_rows": total_rows,
     }
 
 

@@ -1,6 +1,9 @@
+import csv
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
+from app.core.csv_input import CsvUploadTooLargeError, decode_csv_bytes, read_csv_upload
 from app.core.deps import CurrentUser, require_permission
 from app.core.rbac import Permission
 from app.services.integrations.registry import get_adapter, list_supported_software
@@ -39,8 +42,14 @@ async def import_csv(
     if not adapter.supports_csv:
         raise HTTPException(status_code=400, detail=f"{software_code} does not support CSV import")
 
-    content = await file.read()
-    csv_text = content.decode("utf-8-sig")
+    try:
+        content = await read_csv_upload(file)
+    except CsvUploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
+    try:
+        csv_text = decode_csv_bytes(content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     # 各アダプタがparse_csv/validate_importを提供するため、software_code毎の
     # 分岐なしにポリモーフィックに取り込む。
@@ -51,7 +60,9 @@ async def import_csv(
             status_code=400,
             detail=f"CSV import is not available for {software_code}",
         ) from None
-    validation = adapter.validate_import(journals)
+    except csv.Error as e:
+        raise HTTPException(status_code=400, detail=f"CSVファイルの形式が不正です: {e}") from e
+    validation = adapter.merge_parse_errors(adapter.validate_import(journals))
 
     return {
         "dry_run": dry_run,

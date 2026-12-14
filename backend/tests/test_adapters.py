@@ -150,6 +150,53 @@ class TestFreeeCsvImport:
         assert result["is_valid"] is True
 
 
+class TestParseErrorsAreNotSilent:
+    cases = [
+        (
+            YayoiAccountingAdapter,
+            "取引日,伝票番号,借方科目コード,借方科目名,借方補助科目,借方金額,貸方科目コード,貸方科目名,貸方補助科目,貸方金額,摘要\n"
+            "BAD,Y-1,1110,現金,,5000,4110,売上,,5000,壊れた日付\n"
+            "2026/04/15,Y-2,1110,現金,,5000,4110,売上,,5000,正常\n",
+        ),
+        (
+            GenericCsvAdapter,
+            "取引日,伝票番号,借方科目コード,借方科目名,借方金額,貸方科目コード,貸方科目名,貸方金額,摘要\n"
+            "BAD,G-1,1110,現金,5000,4110,売上,5000,壊れた日付\n"
+            "2026/04/15,G-2,1110,現金,5000,4110,売上,5000,正常\n",
+        ),
+        (
+            FreeeAccountingAdapter,
+            "発生日,取引No,借方勘定科目,借方金額,貸方勘定科目,貸方金額,摘要\n"
+            "BAD,F-1,現金,5000,売上高,5000,壊れた日付\n"
+            "2026/04/15,F-2,現金,5000,売上高,5000,正常\n",
+        ),
+    ]
+
+    def test_bad_rows_are_exposed_as_parse_errors(self):
+        for adapter_class, csv_text in self.cases:
+            adapter = adapter_class()
+            journals = adapter.parse_csv(csv_text)
+
+            assert len(journals) == 1
+            errors = adapter.get_parse_errors()
+            assert len(errors) == 1, f"{adapter_class.__name__} が壊れた行を報告していない"
+            assert errors[0]["row"] == 2
+            assert "日付" in errors[0]["errors"][0] or "time data" in errors[0]["errors"][0]
+
+    def test_parse_error_count_is_merged_into_validation_report(self):
+        for adapter_class, csv_text in self.cases:
+            adapter = adapter_class()
+            journals = adapter.parse_csv(csv_text)
+            report = adapter.validate_import(journals)
+            merged = adapter.merge_parse_errors(report)
+
+            assert merged["total"] == 2
+            assert merged["valid"] == 1
+            assert merged["errors"] == 1
+            assert merged["is_valid"] is False
+            assert merged["error_details"][0]["row"] == 2
+
+
 class TestBaseValidateImport:
     def test_missing_account_code_and_name_flagged(self):
         from app.services.integrations.base_adapter import ImportedJournal

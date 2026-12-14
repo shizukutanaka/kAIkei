@@ -66,8 +66,9 @@ class YayoiAccountingAdapter(ImportAdapter):
         """
         reader = csv.DictReader(io.StringIO(csv_content))
         journals: list[ImportedJournal] = []
+        self._parse_errors: list[dict[str, Any]] = []
 
-        for row in reader:
+        for row_number, row in enumerate(reader, start=2):
             try:
                 txn_date = datetime.strptime(row.get("取引日", ""), "%Y/%m/%d").date()
                 journal_number = row.get("伝票番号", "")
@@ -105,10 +106,12 @@ class YayoiAccountingAdapter(ImportAdapter):
                     summary=summary,
                     lines=lines,
                     source_software=self.software_code,
+                    source_row_number=row_number,
                 ))
 
             except (ValueError, KeyError) as e:
                 logger.warning("Failed to parse CSV row: %s, error: %s", row, e)
+                self._parse_errors.append({"row": row_number, "errors": [str(e)]})
                 continue
 
         return journals

@@ -12,6 +12,7 @@ class ImportedJournal:
     summary: str
     lines: list[dict[str, Any]]
     source_software: str
+    source_row_number: int | None = None
 
 
 @dataclass
@@ -83,6 +84,23 @@ class ImportAdapter(ABC):
         """
         raise NotImplementedError(f"{self.software_code} does not implement CSV parsing")
 
+    def get_parse_errors(self) -> list[dict[str, Any]]:
+        """CSVパースで取り込めなかった行の報告を返す（既定は空）。"""
+        return list(getattr(self, "_parse_errors", []))
+
+    def merge_parse_errors(self, validation: dict[str, Any]) -> dict[str, Any]:
+        """validate_import の結果へ、パースで落ちた行を件数込みで合成する。"""
+        parse_errors = self.get_parse_errors()
+        if not parse_errors:
+            return validation
+        return {
+            **validation,
+            "total": validation["total"] + len(parse_errors),
+            "errors": validation["errors"] + len(parse_errors),
+            "error_details": [*parse_errors, *validation["error_details"]],
+            "is_valid": False,
+        }
+
     def validate_import(self, journals: list[ImportedJournal]) -> dict[str, Any]:
         """Validate imported journals and return an error report.
 
@@ -116,7 +134,7 @@ class ImportAdapter(ABC):
             if row_errors:
                 error_count += 1
                 errors.append({
-                    "row": i + 1,
+                    "row": journal.source_row_number or i + 1,
                     "journal_number": journal.journal_number,
                     "date": journal.transaction_date.isoformat(),
                     "errors": row_errors,

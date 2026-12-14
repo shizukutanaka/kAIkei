@@ -83,6 +83,8 @@ class BonusImportService:
             parsed = Decimal(token)
         except ArithmeticError as exc:
             raise ValueError(f"invalid {field} value: {value}") from exc
+        if not parsed.is_finite():
+            raise ValueError(f"{field} must be a finite number")
         if parsed < 0:
             raise ValueError(f"{field} must not be negative")
         return parsed
