@@ -16,6 +16,7 @@ CSV列名はソフト毎に異なるため `column_map` で上書き可。
 from __future__ import annotations
 
 import csv
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -89,6 +90,8 @@ class SanteiImportService:
             parsed = Decimal(token)
         except ArithmeticError as exc:
             raise ValueError(f"invalid {field} value: {value}") from exc
+        if not parsed.is_finite():
+            raise ValueError(f"{field} must be a finite number")
         if parsed < 0:
             raise ValueError(f"{field} must not be negative")
         return parsed
@@ -97,8 +100,12 @@ class SanteiImportService:
     def _parse_int(value: str | None, *, field: str) -> int:
         if value is None or value.strip() == "":
             raise ValueError(f"{field} is required")
-        token = "".join(ch for ch in value.strip() if ch.isdigit())
-        if token == "":
+        token = unicodedata.normalize("NFKC", value.strip())
+        # 給与ソフトの出力にある「4月」「30日」の単位 suffix は1つだけ許す。
+        # それ以外の文字を取り除いて数字へ組み替えると、壊れた値が別の日数に化ける。
+        if token.endswith(("月", "日")):
+            token = token[:-1]
+        if token == "" or not token.isdigit():
             raise ValueError(f"invalid {field} value: {value}")
         return int(token)
 

@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_input import decode_csv_bytes, numeric_15_4_boundary_error
 from app.models.models import BankStatementLine, JournalHeader, JournalLine
 
 logger = logging.getLogger(__name__)
@@ -250,7 +251,7 @@ def find_best_match(
     return best[0], best[1]
 
 
-def _parse_amount_detail(raw: str) -> tuple[Decimal | None, bool]:
+def _parse_amount_detail(raw: str, *, zero_as_empty: bool = True) -> tuple[Decimal | None, bool]:
     # 全角数字・全角記号を半角へ寄せてから解釈する（銀行CSVには全角混じりがある）。
     normalized = unicodedata.normalize("NFKC", raw or "")
     if not normalized.strip():
@@ -264,7 +265,9 @@ def _parse_amount_detail(raw: str) -> tuple[Decimal | None, bool]:
         return None, True
     if not value.is_finite():
         return None, True
-    return (value if value != 0 else None), False
+    if value == 0 and zero_as_empty:
+        return None, False
+    return value, False
 
 
 def _parse_amount(raw: str) -> Decimal | None:
@@ -272,20 +275,8 @@ def _parse_amount(raw: str) -> Decimal | None:
 
 
 def decode_statement_bytes(content: bytes) -> str:
-    """銀行明細ファイルのバイト列をテキストへ復号する。
-
-    日本の銀行・カード会社のCSVは UTF-8 と Shift_JIS（cp932）が混在する。
-    どちらでも読めない場合は理由を添えて ValueError を送出する
-    （呼び出し側が 500 ではなく「読めない」という結果を返せるように）。
-    """
-    for encoding in ("utf-8-sig", "cp932"):
-        try:
-            return content.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    raise ValueError(
-        "ファイルの文字コードを判定できませんでした（UTF-8 / Shift_JIS のいずれでも読めません）"
-    )
+    """銀行明細ファイルのバイト列をテキストへ復号する。"""
+    return decode_csv_bytes(content)
 
 
 # 和暦の元号 → 西暦への換算オフセット（元号の年数に足すと西暦になる）。
@@ -463,13 +454,36 @@ def _parse_bank_csv_rows(
                 continue
             amount = abs(single)
 
+        amount_error = numeric_15_4_boundary_error("金額", amount)
+        if amount_error:
+            skipped.append(SkippedRow(row_number, amount_error))
+            continue
+
+        balance_raw = col(row, "balance") if columns["balance"] else ""
+        balance, balance_invalid = (
+            _parse_amount_detail(balance_raw, zero_as_empty=False) if columns["balance"] else (None, False)
+        )
+        if balance_invalid:
+            skipped.append(SkippedRow(row_number, f"残高「{balance_raw}」を数値として解釈できませんでした"))
+            continue
+        if balance is not None:
+            balance_error = numeric_15_4_boundary_error("残高", balance)
+            if balance_error:
+                skipped.append(SkippedRow(row_number, balance_error))
+                continue
+
+        counterparty = col(row, "counterparty")
+        if len(counterparty) > 200:
+            skipped.append(SkippedRow(row_number, "振込人名は200文字以内である必要があります"))
+            continue
+
         rows.append(ParsedBankRow(
             transaction_date=txn_date,
             direction=direction,
             amount=amount,
-            balance=_parse_amount(col(row, "balance")) if columns["balance"] else None,
+            balance=balance,
             description=col(row, "description"),
-            counterparty_name=col(row, "counterparty"),
+            counterparty_name=counterparty,
             row_number=row_number,
         ))
     return BankCsvParseResult(rows=rows, skipped=skipped)

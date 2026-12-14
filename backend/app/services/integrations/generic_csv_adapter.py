@@ -71,8 +71,9 @@ class GenericCsvAdapter(ImportAdapter):
         reader = csv.DictReader(io.StringIO(csv_content))
         journals: list[ImportedJournal] = []
         mapping = self._column_mapping
+        self._parse_errors: list[dict[str, Any]] = []
 
-        for row in reader:
+        for row_number, row in enumerate(reader, start=2):
             try:
                 date_str = row.get(mapping["transaction_date"], "")
                 txn_date = datetime.strptime(date_str, self._date_format).date()
@@ -112,10 +113,12 @@ class GenericCsvAdapter(ImportAdapter):
                         summary=summary,
                         lines=lines,
                         source_software=self.software_code,
+                        source_row_number=row_number,
                     ))
 
             except (ValueError, KeyError) as e:
                 logger.warning("Failed to parse generic CSV row: %s, error: %s", row, e)
+                self._parse_errors.append({"row": row_number, "errors": [str(e)]})
                 continue
 
         return journals

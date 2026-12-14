@@ -210,3 +210,47 @@ class TestImportKeys:
         a = parse_bank_csv_detailed(HEADER + "2026/04/15,,1100,5000,コピー用紙,\n").rows
         b = parse_bank_csv_detailed(HEADER + "2026/04/15,,1100.00,5000,コピー用紙,\n").rows
         assert import_keys_for_rows(a) == import_keys_for_rows(b)
+
+
+class TestStorageBoundaries:
+    def test_invalid_balance_is_reported_not_silently_dropped(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000,,abc,入金,テスト\n")
+
+        assert result.rows == []
+        assert len(result.skipped) == 1
+        assert "残高" in result.skipped[0].reason
+
+    def test_amount_with_more_than_four_decimal_places_is_reported(self):
+        # bank_statement_lines.amount は numeric(15,4)。小数5桁以上を通すと
+        # PostgreSQL が黙って丸め、CSVの金額と帳簿上の金額が変わる。
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000.12345,,5000,入金,テスト\n")
+
+        assert result.rows == []
+        assert len(result.skipped) == 1
+        assert "小数" in result.skipped[0].reason
+
+    def test_amount_beyond_numeric_15_4_is_reported(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,100000000000,,5000,入金,テスト\n")
+
+        assert result.rows == []
+        assert len(result.skipped) == 1
+        assert "桁" in result.skipped[0].reason
+
+    def test_numeric_15_4_boundary_is_accepted(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,99999999999.9999,,5000,入金,テスト\n")
+
+        assert result.skipped == []
+        assert result.rows[0].amount == Decimal("99999999999.9999")
+
+    def test_counterparty_longer_than_storage_is_reported(self):
+        result = parse_bank_csv_detailed(HEADER + f"2026/04/15,1000,,5000,入金,{'x' * 201}\n")
+
+        assert result.rows == []
+        assert len(result.skipped) == 1
+        assert "振込人名" in result.skipped[0].reason
+
+    def test_zero_balance_is_preserved(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000,,0,入金,テスト\n")
+
+        assert result.skipped == []
+        assert result.rows[0].balance == Decimal("0")

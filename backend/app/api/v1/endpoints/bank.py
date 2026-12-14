@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_input import CsvUploadTooLargeError, read_csv_upload
 from app.core.database import get_db
 from app.core.deps import CurrentUser, require_permission, verified_company_id
 from app.core.rbac import Permission
@@ -62,7 +63,10 @@ async def import_statement(
     column_map（JSON）で「どの列が何か」を指定できる。読み飛ばした行は
     理由とともにレスポンスの skipped へ返す（黙って捨てない）。
     """
-    content = await file.read()
+    try:
+        content = await read_csv_upload(file)
+    except CsvUploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
     try:
         csv_text = bank_reconciliation.decode_statement_bytes(content)
     except ValueError as e:

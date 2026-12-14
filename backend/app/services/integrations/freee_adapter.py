@@ -256,8 +256,9 @@ class FreeeAccountingAdapter(ImportAdapter):
         """
         reader = csv.DictReader(io.StringIO(csv_content))
         journals: list[ImportedJournal] = []
+        self._parse_errors: list[dict[str, Any]] = []
 
-        for row in reader:
+        for row_number, row in enumerate(reader, start=2):
             try:
                 date_raw = _first(row, "発生日", "取引日", "日付")
                 txn_date = datetime.strptime(date_raw, "%Y/%m/%d").date()
@@ -295,10 +296,12 @@ class FreeeAccountingAdapter(ImportAdapter):
                         summary=summary,
                         lines=lines,
                         source_software=self.software_code,
+                        source_row_number=row_number,
                     ))
 
             except (ValueError, KeyError) as e:
                 logger.warning("Failed to parse freee CSV row: %s, error: %s", row, e)
+                self._parse_errors.append({"row": row_number, "errors": [str(e)]})
                 continue
 
         return journals
