@@ -62,6 +62,8 @@ async def import_csv(
         ) from None
     except csv.Error as e:
         raise HTTPException(status_code=400, detail=f"CSVファイルの形式が不正です: {e}") from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     validation = adapter.merge_parse_errors(adapter.validate_import(journals))
 
     return {

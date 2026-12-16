@@ -8,7 +8,6 @@
 """
 import csv
 import hashlib
-import io
 import json
 import logging
 import re
@@ -23,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.csv_input import decode_csv_bytes, numeric_15_4_boundary_error
+from app.core.csv_input import csv_dict_reader, decode_csv_bytes, numeric_15_4_boundary_error
 from app.models.models import BankStatementLine, JournalHeader, JournalLine
 
 logger = logging.getLogger(__name__)
@@ -375,7 +374,7 @@ def _parse_bank_csv_rows(
     csv_text: str,
     column_map: dict[str, str] | None = None,
 ) -> BankCsvParseResult:
-    reader = csv.DictReader(io.StringIO(csv_text))
+    reader = csv_dict_reader(csv_text)
     if not reader.fieldnames:
         return BankCsvParseResult(rows=[], skipped=[])
 

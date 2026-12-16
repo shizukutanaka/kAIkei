@@ -1,10 +1,9 @@
-import csv
-import io
 import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.core.csv_input import csv_dict_reader
 from app.services.integrations.base_adapter import (
     ImportAdapter,
     ImportedJournal,
@@ -68,7 +67,7 @@ class GenericCsvAdapter(ImportAdapter):
 
     def parse_csv(self, csv_content: str, encoding: str = "utf-8") -> list[ImportedJournal]:
         """Parse generic CSV with user-defined column mapping."""
-        reader = csv.DictReader(io.StringIO(csv_content))
+        reader = csv_dict_reader(csv_content)
         journals: list[ImportedJournal] = []
         mapping = self._column_mapping
         self._parse_errors: list[dict[str, Any]] = []

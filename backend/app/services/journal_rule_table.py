@@ -25,6 +25,8 @@ import io
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.core.csv_input import MAX_CSV_UPLOAD_BYTES, csv_dict_reader
+
 RULE_TABLE_COLUMNS = ("account_code", "account_name", "tax_category")
 
 
@@ -55,7 +57,7 @@ class JournalRuleTable:
 
     @classmethod
     def from_csv_text(cls, text: str) -> "JournalRuleTable":
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv_dict_reader(text, max_text_bytes=MAX_CSV_UPLOAD_BYTES)
         if reader.fieldnames is None or "account_code" not in reader.fieldnames:
             raise ValueError("ルール表には account_code 列が必要です")
         rules: dict[str, JournalRule] = {}
@@ -72,7 +74,14 @@ class JournalRuleTable:
 
     @classmethod
     def load(cls, path: str | Path) -> "JournalRuleTable":
-        return cls.from_csv_text(Path(path).read_text(encoding="utf-8"))
+        content = Path(path).read_bytes()
+        if len(content) > MAX_CSV_UPLOAD_BYTES:
+            raise ValueError("ルール表CSVが上限（50MB）を超えています")
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError("ルール表CSVはUTF-8で保存してください") from e
+        return cls.from_csv_text(text)
 
     def to_csv_text(self) -> str:
         buffer = io.StringIO()

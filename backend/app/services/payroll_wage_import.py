@@ -20,11 +20,10 @@ CSV の列名はソフトごとに異なるため、列マッピングを引数�
 
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
-from io import StringIO
 
+from app.core.csv_input import MAX_CSV_UPLOAD_BYTES, csv_dict_reader
 from app.services.labor_insurance import (
     DEFAULT_WORKERS_COMPENSATION_RATE,
     LaborInsuranceService,
@@ -116,7 +115,7 @@ class PayrollWageImportService:
         column_map: dict[str, str] | None = None,
     ) -> list[WageRecord]:
         mapping = {**DEFAULT_COLUMN_MAP, **(column_map or {})}
-        reader = csv.DictReader(StringIO(csv_text))
+        reader = csv_dict_reader(csv_text, max_text_bytes=MAX_CSV_UPLOAD_BYTES)
         if reader.fieldnames is None:
             raise ValueError("csv has no header row")
 

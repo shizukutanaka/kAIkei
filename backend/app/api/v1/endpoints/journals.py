@@ -1,7 +1,5 @@
-import csv
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from io import StringIO
 from typing import Annotated
 from uuid import UUID
 
@@ -14,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.core.csv_export import csv_document, csv_line
 from app.core.csv_input import (
     CsvUploadTooLargeError,
+    csv_dict_reader,
     decode_csv_bytes,
     numeric_15_4_boundary_error,
     read_csv_upload,
@@ -761,9 +760,12 @@ async def import_journals_csv(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
-    reader = csv.DictReader(StringIO(text))
-    # Normalize header names (strip whitespace, handle variations)
-    fieldnames = [f.strip() for f in reader.fieldnames or []]
+    reader = csv_dict_reader(text)
+    try:
+        # Normalize header names (strip whitespace, handle variations)
+        fieldnames = [f.strip() for f in reader.fieldnames or []]
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     # Map common header variations
     header_map = {}
@@ -885,8 +887,8 @@ async def import_journals_csv(
             except (InvalidOperation, ValueError) as e:
                 errors.append(f"行{i}: {str(e)}")
                 continue
-    except csv.Error as e:
-        raise HTTPException(status_code=400, detail=f"CSVファイルの形式が不正です: {e}") from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     await db.flush()
 

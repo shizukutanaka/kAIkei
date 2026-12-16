@@ -1,5 +1,3 @@
-import csv
-import io
 import logging
 from datetime import date, datetime
 from decimal import Decimal
@@ -7,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from app.core.csv_input import csv_dict_reader
 from app.services.integrations.base_adapter import (
     ImportAdapter,
     ImportedJournal,
@@ -254,7 +253,7 @@ class FreeeAccountingAdapter(ImportAdapter):
         想定列: 発生日, 取引No, 借方勘定科目, 借方金額, 借方税区分, 借方部門,
                 貸方勘定科目, 貸方金額, 貸方税区分, 貸方部門, 摘要
         """
-        reader = csv.DictReader(io.StringIO(csv_content))
+        reader = csv_dict_reader(csv_content)
         journals: list[ImportedJournal] = []
         self._parse_errors: list[dict[str, Any]] = []
 
