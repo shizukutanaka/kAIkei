@@ -180,6 +180,28 @@ async def test_import_endpoint_reports_duplicates_without_importing_them(api_cli
     assert "既に取り込み済み" in body["skipped"][0]["reason"]
 
 
+async def test_import_endpoint_rejects_rows_over_configured_limit(api_client, seed_company, monkeypatch):
+    """銀行CSVでもレコード数上限はHTTP 400として返る（テストでは上限だけ縮める）。"""
+    from app.core import csv_input
+    from app.core.security import create_access_token
+
+    monkeypatch.setattr(csv_input, "MAX_CSV_ROWS", 1)
+    csv_text = (
+        "取引日,入金額,出金額,残高,摘要,振込人名カナ\n"
+        "2026/04/15,1000,,5000,入金1,A\n"
+        "2026/04/16,1000,,6000,入金2,A\n"
+    )
+    res = await api_client.post(
+        "/api/v1/bank/import-statement",
+        params={"company_id": str(seed_company["company_id"])},
+        files={"file": ("bank.csv", csv_text.encode("utf-8"), "text/csv")},
+        headers={"Authorization": f"Bearer {create_access_token(str(seed_company['user_id']))}"},
+    )
+
+    assert res.status_code == 400, res.text
+    assert "行数が上限" in res.json()["detail"]
+
+
 async def test_concurrent_imports_are_stopped_by_the_unique_constraint(monkeypatch):
     """確認後に先を越されても、一意制約で片方だけが登録されること。
 

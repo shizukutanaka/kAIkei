@@ -16,11 +16,10 @@ CSV の列名はソフトごとに異なるため列マッピングを引数で�
 
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass
 from decimal import Decimal
-from io import StringIO
 
+from app.core.csv_input import MAX_CSV_UPLOAD_BYTES, csv_dict_reader
 from app.services.overtime_pay import OvertimePayService
 
 # 労働基準法37条: 月60時間を超える時間外労働は割増率が上がる
@@ -99,7 +98,7 @@ class AttendanceImportService:
         column_map: dict[str, str] | None = None,
     ) -> list[AttendanceRecord]:
         mapping = {**DEFAULT_COLUMN_MAP, **(column_map or {})}
-        reader = csv.DictReader(StringIO(csv_text))
+        reader = csv_dict_reader(csv_text, max_text_bytes=MAX_CSV_UPLOAD_BYTES)
         if reader.fieldnames is None:
             raise ValueError("csv has no header row")
 

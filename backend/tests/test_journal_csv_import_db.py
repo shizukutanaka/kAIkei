@@ -267,6 +267,32 @@ async def test_upload_over_configured_limit_returns_413(api, books, monkeypatch)
     assert "50MB" in res.json()["detail"] or "上限" in res.json()["detail"]
 
 
+async def test_oversized_csv_field_returns_400_not_500(api, books):
+    """1フィールドが csv モジュールの限界を超えても、生の _csv.Error は 500 にしない。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        + "x" * 131073 + ",現金,売上,巨大フィールド,1000\n"
+    ))
+
+    assert res.status_code == 400, res.text
+    assert "CSVファイルの形式が不正です" in res.json()["detail"]
+
+
+async def test_rows_over_configured_limit_return_400(api, books, monkeypatch):
+    """CSVレコード数の上限は仕訳取り込みでも効く（テストでは上限だけ縮める）。"""
+    from app.core import csv_input
+
+    monkeypatch.setattr(csv_input, "MAX_CSV_ROWS", 1)
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,1件目,1000\n"
+        "2026-06-16,現金,売上,2件目,1000\n"
+    ))
+
+    assert res.status_code == 400, res.text
+    assert "行数が上限" in res.json()["detail"]
+
+
 async def test_amount_with_more_than_four_decimal_places_is_reported_not_rounded(api, books):
     """仕訳金額は numeric(15,4)。小数5桁以上を通すとDBで黙って丸められる。"""
     res = await _import(api, books, content=(

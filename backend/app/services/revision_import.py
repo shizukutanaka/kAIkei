@@ -15,12 +15,11 @@ CSV列名はソフト毎に異なるため `column_map` で上書き可。
 
 from __future__ import annotations
 
-import csv
 import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
-from io import StringIO
 
+from app.core.csv_input import MAX_CSV_UPLOAD_BYTES, csv_dict_reader
 from app.services.monthly_revision import MonthlyRevisionService, RevisionEmployee
 from app.services.standard_remuneration import RemunerationMonth
 
@@ -135,7 +134,7 @@ class RevisionImportService:
         column_map: dict[str, str] | None = None,
     ) -> list[RevisionWageRow]:
         mapping = {**DEFAULT_COLUMN_MAP, **(column_map or {})}
-        reader = csv.DictReader(StringIO(csv_text))
+        reader = csv_dict_reader(csv_text, max_text_bytes=MAX_CSV_UPLOAD_BYTES)
         if reader.fieldnames is None:
             raise ValueError("csv has no header row")
 

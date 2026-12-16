@@ -5,6 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.core.csv_input import csv_dict_reader
 from app.services.integrations.base_adapter import (
     ImportAdapter,
     ImportedJournal,
@@ -64,7 +65,7 @@ class YayoiAccountingAdapter(ImportAdapter):
         Expected columns: 取引日, 伝票番号, 借方科目コード, 借方科目名, 借方補助科目,
         借方金額, 貸方科目コード, 貸方科目名, 貸方補助科目, 貸方金額, 摘要, 税区分, 部門
         """
-        reader = csv.DictReader(io.StringIO(csv_content))
+        reader = csv_dict_reader(csv_content)
         journals: list[ImportedJournal] = []
         self._parse_errors: list[dict[str, Any]] = []
 

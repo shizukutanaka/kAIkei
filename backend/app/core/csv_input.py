@@ -4,11 +4,14 @@
 FastAPI の UploadFile は read() を一度に呼ぶと全体をメモリへ載せるため、
 上限+1バイトを読んだ時点で止められるようchunkで読む。
 """
+import csv
 from decimal import Decimal
+from io import StringIO
 
 from fastapi import UploadFile
 
 MAX_CSV_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_CSV_ROWS = 100_000
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
@@ -41,6 +44,84 @@ def decode_csv_bytes(content: bytes) -> str:
     raise ValueError(
         "ファイルの文字コードを判定できませんでした（UTF-8 / Shift_JIS のいずれでも読めません）"
     )
+
+
+def validate_csv_text_size(csv_text: str, max_bytes: int | None = None) -> None:
+    """JSON文字列として渡されたCSVが 50MB の境界を超えないことを確認する。"""
+    limit = MAX_CSV_UPLOAD_BYTES if max_bytes is None else max_bytes
+    char_count = len(csv_text)
+    if char_count > limit:
+        raise CsvUploadTooLargeError(
+            "CSVデータが上限（50MB）を超えています。ファイルを分割して取り込んでください"
+        )
+    if char_count * 4 <= limit:
+        return
+    try:
+        byte_count = len(csv_text.encode("utf-8"))
+    except UnicodeEncodeError as e:
+        raise ValueError("CSVデータにUTF-8として表せない文字が含まれています") from e
+    if byte_count > limit:
+        raise CsvUploadTooLargeError(
+            "CSVデータが上限（50MB）を超えています。ファイルを分割して取り込んでください"
+        )
+
+
+def _format_error(error: csv.Error) -> ValueError:
+    return ValueError(f"CSVファイルの形式が不正です: {error}")
+
+
+class BoundedCsvDictReader:
+    """行数上限と csv.Error 変換を備えた DictReader。
+
+    `csv.DictReader` は遅延に読むため、生成時点では巨大フィールドや行数超過が
+    分からない。反復のたびにここで境界を効かせ、生の `_csv.Error` がサービスや
+    エンドポイントから500として漏れないようにする。
+    """
+
+    def __init__(
+        self,
+        csv_text: str,
+        *,
+        max_rows: int | None = None,
+        max_text_bytes: int | None = None,
+    ) -> None:
+        if max_text_bytes is not None:
+            validate_csv_text_size(csv_text, max_text_bytes)
+        self._reader = csv.DictReader(StringIO(csv_text))
+        self._max_rows = MAX_CSV_ROWS if max_rows is None else max_rows
+        self._rows_read = 0
+
+    @property
+    def fieldnames(self) -> list[str] | None:
+        try:
+            return self._reader.fieldnames
+        except csv.Error as e:
+            raise _format_error(e) from e
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> dict[str | None, str | None]:
+        try:
+            row = next(self._reader)
+        except csv.Error as e:
+            raise _format_error(e) from e
+        self._rows_read += 1
+        if self._rows_read > self._max_rows:
+            raise ValueError(
+                f"CSVの行数が上限（{self._max_rows:,}行）を超えています。ファイルを分割して取り込んでください"
+            )
+        return row
+
+
+def csv_dict_reader(
+    csv_text: str,
+    *,
+    max_rows: int | None = None,
+    max_text_bytes: int | None = None,
+) -> BoundedCsvDictReader:
+    """CSV文字列を、共通境界つきの DictReader として返す。"""
+    return BoundedCsvDictReader(csv_text, max_rows=max_rows, max_text_bytes=max_text_bytes)
 
 
 def numeric_15_4_boundary_error(label: str, value: Decimal) -> str | None:
