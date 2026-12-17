@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_input import PdfUploadTooLargeError, read_pdf_upload
 from app.core.database import get_db
 from app.core.deps import CurrentUser, require_permission, verified_company_id
 from app.core.rbac import Permission
@@ -23,6 +24,13 @@ from app.services.denchou_scanner import DenchouScannerService
 router = APIRouter()
 
 
+async def _read_pdf_or_413(file: UploadFile) -> bytes:
+    try:
+        return await read_pdf_upload(file)
+    except PdfUploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
+
+
 @router.post("/extract")
 async def extract_fields(
     file: UploadFile = File(...),
@@ -36,7 +44,7 @@ async def extract_fields(
     from app.services.ai.document_extraction import extract_document_fields_from_pdf
     from app.services.ai.inference_engine import ai_engine
 
-    file_bytes = await file.read()
+    file_bytes = await _read_pdf_or_413(file)
     provider = ai_engine.document_extraction_provider
     fields = await extract_document_fields_from_pdf(file_bytes, provider=provider)
     fields["ai_used"] = provider is not None
@@ -56,7 +64,7 @@ async def archive(
     db: AsyncSession = Depends(get_db),
 ) -> ArchivedDocumentResponse:
     """証憑ファイルを電帳法アーカイブへ登録する（SHA-256ハッシュ付与）。"""
-    file_bytes = await file.read()
+    file_bytes = await _read_pdf_or_413(file)
     storage_path = document_archive.build_storage_key(
         current_user.tenant_id, company_id, transaction_date, file.filename or "document"
     )
@@ -124,7 +132,7 @@ async def supersede(
     db: AsyncSession = Depends(get_db),
 ) -> ArchivedDocumentResponse:
     """既存証憑を差し替える。旧版は残し、新版へのリンク（訂正削除履歴）を張る。"""
-    file_bytes = await file.read()
+    file_bytes = await _read_pdf_or_413(file)
     storage_path = document_archive.build_storage_key(
         current_user.tenant_id, company_id, transaction_date, file.filename or "document"
     )
@@ -181,7 +189,7 @@ async def verify(
     db: AsyncSession = Depends(get_db),
 ) -> DocumentVerifyResponse:
     """改ざん検知。ファイル未指定時は保存済み本体を、指定時は再アップロード分を照合する。"""
-    file_bytes = await file.read() if file is not None else None
+    file_bytes = await _read_pdf_or_413(file) if file is not None else None
     result = await document_archive.verify_document(
         db, document_id, company_id, current_user.tenant_id, file_bytes
     )

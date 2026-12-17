@@ -1,6 +1,6 @@
-"""CSV入力の共通境界。
+"""アップロード入力の共通境界。
 
-アップロードCSVの上限は docs/IntegrationSpec.md の「最大50MB」に合わせる。
+アップロードの上限は docs/IntegrationSpec.md の「最大50MB」に合わせる。
 FastAPI の UploadFile は read() を一度に呼ぶと全体をメモリへ載せるため、
 上限+1バイトを読んだ時点で止められるようchunkで読む。
 """
@@ -10,28 +10,59 @@ from io import StringIO
 
 from fastapi import UploadFile
 
-MAX_CSV_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_CSV_UPLOAD_BYTES = MAX_UPLOAD_BYTES
 MAX_CSV_ROWS = 100_000
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
-class CsvUploadTooLargeError(ValueError):
+class UploadTooLargeError(ValueError):
+    """アップロードファイルが上限を超えた。"""
+
+
+class CsvUploadTooLargeError(UploadTooLargeError):
     """アップロードCSVが上限を超えた。"""
 
 
-async def read_csv_upload(file: UploadFile, max_bytes: int | None = None) -> bytes:
-    """上限つきでアップロードCSVを読む。超えたら CsvUploadTooLargeError。"""
-    limit = MAX_CSV_UPLOAD_BYTES if max_bytes is None else max_bytes
+class PdfUploadTooLargeError(UploadTooLargeError):
+    """アップロードPDFが上限を超えた。"""
+
+
+async def _read_upload_bounded(
+    file: UploadFile,
+    *,
+    limit: int,
+    error_type: type[UploadTooLargeError],
+    message: str,
+) -> bytes:
     chunks: list[bytes] = []
     total = 0
     while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
         total += len(chunk)
         if total > limit:
-            raise CsvUploadTooLargeError(
-                "CSVファイルが上限（50MB）を超えています。ファイルを分割して取り込んでください"
-            )
+            raise error_type(message)
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def read_csv_upload(file: UploadFile, max_bytes: int | None = None) -> bytes:
+    """上限つきでアップロードCSVを読む。超えたら CsvUploadTooLargeError。"""
+    return await _read_upload_bounded(
+        file,
+        limit=MAX_CSV_UPLOAD_BYTES if max_bytes is None else max_bytes,
+        error_type=CsvUploadTooLargeError,
+        message="CSVファイルが上限（50MB）を超えています。ファイルを分割して取り込んでください",
+    )
+
+
+async def read_pdf_upload(file: UploadFile, max_bytes: int | None = None) -> bytes:
+    """上限つきでアップロードPDFを読む。超えたら PdfUploadTooLargeError。"""
+    return await _read_upload_bounded(
+        file,
+        limit=MAX_UPLOAD_BYTES if max_bytes is None else max_bytes,
+        error_type=PdfUploadTooLargeError,
+        message="ファイルが上限（50MB）を超えています。50MB以下のファイルをアップロードしてください",
+    )
 
 
 def decode_csv_bytes(content: bytes) -> str:
