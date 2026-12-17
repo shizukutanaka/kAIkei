@@ -1,7 +1,12 @@
 import json
 import logging
 
-from app.services.ai.base_provider import AIProvider, InferenceRequest, InferenceResult
+from app.services.ai.base_provider import (
+    AIProvider,
+    InferenceRequest,
+    InferenceResult,
+    inference_result_from_line,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,18 +89,11 @@ class OpenAIProvider(AIProvider):
 
             results: list[InferenceResult] = []
             for line in lines:
-                results.append(
-                    InferenceResult(
-                        account_code=line.get("account_code", ""),
-                        account_name=line.get("account_name", ""),
-                        debit_credit=line.get("debit_credit", "debit"),
-                        amount=float(line.get("amount", 0)),
-                        tax_rate=float(line.get("tax_rate", 0)),
-                        tax_type=line.get("tax_type", "non_taxable"),
-                        confidence=float(line.get("confidence", 0)),
-                        reasoning=line.get("reasoning", ""),
-                    )
+                result = inference_result_from_line(
+                    line, source="OpenAIProvider.infer_journal"
                 )
+                if result is not None:
+                    results.append(result)
             return results
 
         except Exception as e:
