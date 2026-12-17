@@ -90,7 +90,11 @@ class HistoricalContextProvider:
     ) -> list[dict[str, Any]]:
         """特定のキーワードに関連する勘定科目の使用パターンを取得する。"""
         result = await db.execute(
-            select(JournalHeader, JournalLine, Account).join(JournalLine).join(Account).where(
+            select(JournalHeader, JournalLine, Account)
+            .select_from(JournalHeader)
+            .join(JournalLine, JournalLine.journal_header_id == JournalHeader.journal_header_id)
+            .join(Account, Account.account_id == JournalLine.account_id)
+            .where(
                 JournalHeader.company_id == company_id,
                 JournalHeader.is_deleted == False,  # noqa: E712
                 JournalHeader.is_voided == False,  # noqa: E712
