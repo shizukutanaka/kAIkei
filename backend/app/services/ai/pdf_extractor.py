@@ -1,6 +1,7 @@
 import contextlib
 import io
 import logging
+import math
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,9 @@ class PdfTextExtractor:
                 continue
             raw = match.group(1).replace(",", "")
             with contextlib.suppress(ValueError):
-                entities["amounts"].append(float(raw))
+                amount = float(raw)
+                if math.isfinite(amount):
+                    entities["amounts"].append(amount)
 
         for pattern in date_patterns:
             for match in pattern.finditer(text):
@@ -143,7 +146,9 @@ class PdfTextExtractor:
 
         tax_pattern = re.compile(r"(?:消費税|税率)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%")
         for match in tax_pattern.finditer(text):
-            entities["tax_rates"].append(float(match.group(1)) / 100)
+            tax_rate = float(match.group(1)) / 100
+            if math.isfinite(tax_rate):
+                entities["tax_rates"].append(tax_rate)
 
         lines = text.split("\n")
         for line in lines[:20]:

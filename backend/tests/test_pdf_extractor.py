@@ -1,4 +1,6 @@
 
+import math
+
 import pytest
 
 from app.services.ai.pdf_extractor import PdfTextExtractor
@@ -88,6 +90,26 @@ class TestPdfTextExtractor:
         entities = PdfTextExtractor.extract_structured(b"%PDF-dummy")
 
         assert entities["amounts"] == [expected_amount]
+
+    def test_extract_structured_amounts_ignore_non_finite_candidates(self, monkeypatch):
+        overflowing_digits = "9" * 400
+        text = f"口座番号 {overflowing_digits} 合計 ¥11,000"
+        monkeypatch.setattr(PdfTextExtractor, "extract", staticmethod(lambda _b: text))
+
+        entities = PdfTextExtractor.extract_structured(b"%PDF-dummy")
+
+        assert entities["amounts"] == [11000.0]
+        assert all(math.isfinite(amount) for amount in entities["amounts"])
+
+    def test_extract_structured_tax_rates_ignore_non_finite_candidates(self, monkeypatch):
+        overflowing_digits = "9" * 400
+        text = f"税率 {overflowing_digits}% 消費税 10%"
+        monkeypatch.setattr(PdfTextExtractor, "extract", staticmethod(lambda _b: text))
+
+        entities = PdfTextExtractor.extract_structured(b"%PDF-dummy")
+
+        assert entities["tax_rates"] == [0.1]
+        assert all(math.isfinite(rate) for rate in entities["tax_rates"])
 
     def test_extract_structured_dates_and_tax_rates_unchanged(self, monkeypatch):
         text = "発行日 2026年4月15日 消費税 10%"
