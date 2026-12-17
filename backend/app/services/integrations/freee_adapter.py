@@ -1,4 +1,5 @@
 import logging
+import math
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -142,6 +143,7 @@ class FreeeAccountingAdapter(ImportAdapter):
 
         headers = await self._get_headers()
         journals: list[ImportedJournal] = []
+        self._parse_errors: list[dict[str, Any]] = []
 
         async with httpx.AsyncClient() as client:
             response = await client.get(
@@ -160,27 +162,51 @@ class FreeeAccountingAdapter(ImportAdapter):
             return []
 
         data = response.json()
-        for item in data.get("journals", []):
-            lines: list[dict[str, Any]] = []
-            for detail in item.get("details", []):
-                lines.append({
-                    "debit_credit": "debit" if detail.get("debit_credit") == "debit" else "credit",
-                    "account_code": str(detail.get("account_item_id", "")),
-                    "account_name": detail.get("account_item_name", ""),
-                    "sub_account_name": detail.get("sub_account_item_name", ""),
-                    "amount": float(detail.get("amount", 0)),
-                    "tax_type": FREEE_TAX_MAPPING.get(str(detail.get("tax_id", "0")), "non_taxable"),
-                    "department": detail.get("section_name", ""),
-                })
+        for row_number, item in enumerate(data.get("journals", []), start=1):
+            journal_number = f"F-{item.get('id', '')}" if isinstance(item, dict) else f"F-row-{row_number}"
+            try:
+                if not isinstance(item, dict):
+                    raise ValueError("journal item is not an object")
+                details = item.get("details", [])
+                if not isinstance(details, list):
+                    raise ValueError("journal details are not a list")
 
-            txn_date = datetime.strptime(item.get("date", ""), "%Y-%m-%d").date()
-            journals.append(ImportedJournal(
-                transaction_date=txn_date,
-                journal_number=f"F-{item.get('id', '')}",
-                summary=item.get("description", ""),
-                lines=lines,
-                source_software=self.software_code,
-            ))
+                lines: list[dict[str, Any]] = []
+                for detail in details:
+                    if not isinstance(detail, dict):
+                        raise ValueError("journal detail is not an object")
+                    raw_amount = detail.get("amount")
+                    if raw_amount is None:
+                        raise ValueError("amount is missing or null")
+                    amount = float(raw_amount)
+                    if not math.isfinite(amount):
+                        raise ValueError("amount is not finite")
+                    lines.append({
+                        "debit_credit": "debit" if detail.get("debit_credit") == "debit" else "credit",
+                        "account_code": str(detail.get("account_item_id", "")),
+                        "account_name": detail.get("account_item_name", ""),
+                        "sub_account_name": detail.get("sub_account_item_name", ""),
+                        "amount": amount,
+                        "tax_type": FREEE_TAX_MAPPING.get(str(detail.get("tax_id", "0")), "non_taxable"),
+                        "department": detail.get("section_name", ""),
+                    })
+
+                txn_date = datetime.strptime(item.get("date", ""), "%Y-%m-%d").date()
+                journals.append(ImportedJournal(
+                    transaction_date=txn_date,
+                    journal_number=journal_number,
+                    summary=item.get("description", ""),
+                    lines=lines,
+                    source_software=self.software_code,
+                ))
+            except (TypeError, ValueError, OverflowError) as e:
+                logger.warning("Skipping malformed freee journal %s (row %s): %s", journal_number, row_number, e)
+                self._parse_errors.append({
+                    "row": row_number,
+                    "journal_number": journal_number,
+                    "errors": [str(e)],
+                })
+                continue
 
         return journals
 
