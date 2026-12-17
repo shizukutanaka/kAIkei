@@ -120,7 +120,13 @@ class PdfTextExtractor:
             re.compile(r"(\d{4})[年/](\d{1,2})[月/](\d{1,2})日?"),
             re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})"),
         ]
-        date_spans = [match.span() for pattern in date_patterns for match in pattern.finditer(text)]
+        amount_date_exclusion_patterns = [
+            re.compile(r"(\d{4})[年/\-\.](\d{1,2})[月/\-\.](\d{1,2})日?"),
+            re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})"),
+        ]
+        date_spans = [
+            match.span() for pattern in amount_date_exclusion_patterns for match in pattern.finditer(text)
+        ]
 
         amount_pattern = re.compile(r"[¥￥]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*円?")
         for match in amount_pattern.finditer(text):
