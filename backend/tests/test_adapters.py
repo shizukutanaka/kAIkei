@@ -1,5 +1,11 @@
+import logging
+import math
 from datetime import date
+from types import SimpleNamespace
 
+import pytest
+
+import app.services.integrations.freee_adapter as freee_adapter_module
 from app.services.integrations.freee_adapter import FreeeAccountingAdapter
 from app.services.integrations.generic_csv_adapter import GenericCsvAdapter
 from app.services.integrations.yayoi_adapter import YayoiAccountingAdapter
@@ -23,6 +29,58 @@ SAMPLE_FREEE_CSV = """発生日,取引No,借方勘定科目,借方金額,借方�
 2026/04/15,F-001,現金,"5,000",対象外,売上高,"5,000",課税売上10%,現金売上
 2026/04/16,F-002,普通預金,"10,000",対象外,売上高,"10,000",課税売上10%,振込売上
 """
+
+_MISSING = object()
+
+
+def _freee_api_journal(item_id, txn_date="2026-04-15", debit_amount=5000, credit_amount=5000):
+    debit_detail = {
+        "debit_credit": "debit",
+        "account_item_id": 1110,
+        "account_item_name": "現金",
+        "sub_account_item_name": "本店",
+        "tax_id": 0,
+        "section_name": "営業部",
+    }
+    credit_detail = {
+        "debit_credit": "credit",
+        "account_item_id": 4110,
+        "account_item_name": "売上高",
+        "sub_account_item_name": "",
+        "tax_id": 1,
+        "section_name": "営業部",
+    }
+    if debit_amount is not _MISSING:
+        debit_detail["amount"] = debit_amount
+    if credit_amount is not _MISSING:
+        credit_detail["amount"] = credit_amount
+    return {
+        "id": item_id,
+        "date": txn_date,
+        "description": f"仕訳{item_id}",
+        "details": [debit_detail, credit_detail],
+    }
+
+
+def _patch_freee_journals_api(monkeypatch, journals):
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, *args, **kwargs):
+            return SimpleNamespace(status_code=200, text="", json=lambda: {"journals": journals})
+
+    monkeypatch.setattr(freee_adapter_module.httpx, "AsyncClient", _FakeClient)
+
+
+def _authenticated_freee_adapter():
+    adapter = FreeeAccountingAdapter()
+    adapter._access_token = "token"
+    adapter._company_id = 123
+    return adapter
 
 
 class TestYayoiAdapter:
@@ -148,6 +206,97 @@ class TestFreeeCsvImport:
         assert result["total"] == 2
         assert result["valid"] == 2
         assert result["is_valid"] is True
+
+
+class TestFreeeApiImport:
+    @pytest.mark.parametrize("broken_amount", [
+        None,
+        "not-a-number",
+        "9" * 400,
+        10**400,
+        float("inf"),
+        float("nan"),
+    ])
+    async def test_broken_amount_skips_only_that_journal(self, monkeypatch, caplog, broken_amount):
+        adapter = _authenticated_freee_adapter()
+        _patch_freee_journals_api(monkeypatch, [
+            _freee_api_journal(1),
+            _freee_api_journal(2, credit_amount=broken_amount),
+            _freee_api_journal(3),
+        ])
+
+        with caplog.at_level(logging.WARNING, logger=freee_adapter_module.__name__):
+            journals = await adapter.fetch_journals(date(2026, 4, 1), date(2026, 4, 30))
+
+        assert [journal.journal_number for journal in journals] == ["F-1", "F-3"]
+        assert all(math.isfinite(line["amount"]) for journal in journals for line in journal.lines)
+        assert "Skipping malformed freee journal F-2" in caplog.text
+        errors = adapter.get_parse_errors()
+        assert len(errors) == 1
+        assert errors[0]["row"] == 2
+        assert errors[0]["journal_number"] == "F-2"
+
+    async def test_missing_amount_is_not_filled_with_zero(self, monkeypatch, caplog):
+        adapter = _authenticated_freee_adapter()
+        _patch_freee_journals_api(monkeypatch, [
+            _freee_api_journal(1),
+            _freee_api_journal(2, credit_amount=_MISSING),
+            _freee_api_journal(3),
+        ])
+
+        with caplog.at_level(logging.WARNING, logger=freee_adapter_module.__name__):
+            journals = await adapter.fetch_journals(date(2026, 4, 1), date(2026, 4, 30))
+
+        assert [journal.journal_number for journal in journals] == ["F-1", "F-3"]
+        assert all(line["amount"] != 0 for journal in journals for line in journal.lines)
+        assert "Skipping malformed freee journal F-2" in caplog.text
+        assert len(adapter.get_parse_errors()) == 1
+
+    async def test_broken_date_skips_only_that_journal(self, monkeypatch, caplog):
+        adapter = _authenticated_freee_adapter()
+        _patch_freee_journals_api(monkeypatch, [
+            _freee_api_journal(1),
+            _freee_api_journal(2, txn_date="not-a-date"),
+            _freee_api_journal(3),
+        ])
+
+        with caplog.at_level(logging.WARNING, logger=freee_adapter_module.__name__):
+            journals = await adapter.fetch_journals(date(2026, 4, 1), date(2026, 4, 30))
+
+        assert [journal.journal_number for journal in journals] == ["F-1", "F-3"]
+        assert "Skipping malformed freee journal F-2" in caplog.text
+        errors = adapter.get_parse_errors()
+        assert len(errors) == 1
+        assert errors[0]["journal_number"] == "F-2"
+
+    async def test_valid_journals_keep_existing_conversion(self, monkeypatch):
+        adapter = _authenticated_freee_adapter()
+        _patch_freee_journals_api(monkeypatch, [
+            _freee_api_journal(1, debit_amount=5000, credit_amount=5000),
+            _freee_api_journal(2, debit_amount="10000", credit_amount="10000"),
+        ])
+
+        journals = await adapter.fetch_journals(date(2026, 4, 1), date(2026, 4, 30))
+
+        assert len(journals) == 2
+        assert journals[0].transaction_date == date(2026, 4, 15)
+        assert journals[0].journal_number == "F-1"
+        assert journals[0].summary == "仕訳1"
+        assert journals[0].source_software == "freee_accounting"
+        assert journals[0].lines[0] == {
+            "debit_credit": "debit",
+            "account_code": "1110",
+            "account_name": "現金",
+            "sub_account_name": "本店",
+            "amount": 5000.0,
+            "tax_type": "non_taxable",
+            "department": "営業部",
+        }
+        assert journals[0].lines[1]["amount"] == 5000.0
+        assert journals[0].lines[1]["tax_type"] == "tax_10_ex"
+        assert journals[1].lines[0]["amount"] == 10000.0
+        assert journals[1].lines[1]["amount"] == 10000.0
+        assert adapter.get_parse_errors() == []
 
 
 class TestParseErrorsAreNotSilent:
