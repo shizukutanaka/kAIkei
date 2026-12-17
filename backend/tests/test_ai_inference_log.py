@@ -124,6 +124,51 @@ class TestCalibrationStats:
         assert counts == {"low": 1, "medium": 1, "high": 1}
 
 
+class TestBrokenConfidence:
+    """保存済みの壊れたconfidenceを0として集計し、統計取得を止めないこと。"""
+
+    @pytest.mark.parametrize("broken_confidence", [
+        "not-a-number",
+        10**1000,
+        float("inf"),
+        float("nan"),
+        Decimal("Infinity"),
+        Decimal("NaN"),
+    ])
+    def test_accuracy_stats_count_broken_confidence_as_zero(self, broken_confidence):
+        logs = [
+            {"applied": True, "correction_diff": None, "confidence": Decimal("0.8")},
+            {"applied": True, "correction_diff": None, "confidence": broken_confidence},
+        ]
+        stats = compute_accuracy_stats(logs)
+        assert stats["total"] == 2
+        assert stats["applied"] == 2
+        assert stats["avg_confidence"] == pytest.approx(0.4, abs=0.0001)
+
+    @pytest.mark.parametrize("broken_confidence", [
+        "not-a-number",
+        10**1000,
+        float("inf"),
+        float("nan"),
+        Decimal("Infinity"),
+        Decimal("NaN"),
+    ])
+    def test_calibration_stats_count_broken_confidence_as_zero(self, broken_confidence):
+        logs = [
+            {"applied": True, "correction_diff": None, "confidence": Decimal("0.96")},
+            {"applied": True, "correction_diff": None, "confidence": broken_confidence},
+        ]
+        stats = compute_calibration_stats(logs)
+        assert stats["applied_total"] == 2
+        counts = {b["band"]: b["count"] for b in stats["bands"]}
+        assert counts == {"low": 1, "medium": 0, "high": 1}
+        low = next(b for b in stats["bands"] if b["band"] == "low")
+        assert low["avg_confidence"] == 0.0
+        assert low["observed_accuracy"] == 1.0
+        assert stats["auto_commit"]["count"] == 1
+        assert stats["auto_commit"]["avg_confidence"] == pytest.approx(0.96, abs=0.0001)
+
+
 class TestFineGrainedCalibration:
     """粗いバンド集計では隠れる較正ずれを検出できること。"""
 
