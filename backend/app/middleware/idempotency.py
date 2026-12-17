@@ -9,6 +9,7 @@ from sqlalchemy import select
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 from app.core.database import async_session_factory
+from app.middleware.body_limit import body_exceeds_upload_limit
 from app.models.models import IdempotencyRecord
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         idempotency_key = request.headers.get(IDEMPOTENCY_HEADER)
         if not idempotency_key:
+            return await call_next(request)
+
+        if body_exceeds_upload_limit(request):
             return await call_next(request)
 
         # キャッシュは呼び出し元ごとに分離する（他テナントのレスポンスを引かないため）。
