@@ -1,5 +1,10 @@
+import logging
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -13,6 +18,63 @@ class InferenceResult:
     tax_type: str
     confidence: float
     reasoning: str
+
+
+def inference_result_from_line(line: Any, *, source: str) -> InferenceResult | None:
+    """Convert one LLM journal line to InferenceResult, rejecting broken numbers.
+
+    LLM responses are untrusted input. A line whose amount, tax_rate, or
+    confidence is missing, unconvertible, or non-finite is skipped rather than
+    being silently coerced to zero or allowed to propagate as inf/nan.
+    """
+    if not isinstance(line, dict):
+        logger.warning(
+            "Skipping malformed inference line from %s: expected object, got %s",
+            source,
+            type(line).__name__,
+        )
+        return None
+
+    numeric_values: dict[str, float] = {}
+    for field in ("amount", "tax_rate", "confidence"):
+        if field not in line:
+            logger.warning(
+                "Skipping malformed inference line from %s: missing numeric field %s",
+                source,
+                field,
+            )
+            return None
+        raw_value = line[field]
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError, OverflowError):
+            logger.warning(
+                "Skipping malformed inference line from %s: %s is not numeric (%r)",
+                source,
+                field,
+                raw_value,
+            )
+            return None
+        if not math.isfinite(value):
+            logger.warning(
+                "Skipping malformed inference line from %s: %s is non-finite (%r)",
+                source,
+                field,
+                raw_value,
+            )
+            return None
+        numeric_values[field] = value
+
+    return InferenceResult(
+        account_code=line.get("account_code", ""),
+        account_name=line.get("account_name", ""),
+        debit_credit=line.get("debit_credit", "debit"),
+        amount=numeric_values["amount"],
+        tax_rate=numeric_values["tax_rate"],
+        tax_type=line.get("tax_type", "non_taxable"),
+        confidence=numeric_values["confidence"],
+        reasoning=line.get("reasoning", ""),
+    )
 
 
 @dataclass

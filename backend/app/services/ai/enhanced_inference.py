@@ -4,7 +4,12 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.ai.base_provider import AIProvider, InferenceRequest, InferenceResult
+from app.services.ai.base_provider import (
+    AIProvider,
+    InferenceRequest,
+    InferenceResult,
+    inference_result_from_line,
+)
 from app.services.ai.historical_context import HistoricalContextProvider
 
 logger = logging.getLogger(__name__)
@@ -246,18 +251,11 @@ class EnhancedInferenceEngine:
 
         results: list[InferenceResult] = []
         for line in lines:
-            results.append(
-                InferenceResult(
-                    account_code=line.get("account_code", ""),
-                    account_name=line.get("account_name", ""),
-                    debit_credit=line.get("debit_credit", "debit"),
-                    amount=float(line.get("amount", 0)),
-                    tax_rate=float(line.get("tax_rate", 0)),
-                    tax_type=line.get("tax_type", "non_taxable"),
-                    confidence=float(line.get("confidence", 0)),
-                    reasoning=line.get("reasoning", ""),
-                )
+            result = inference_result_from_line(
+                line, source="EnhancedInferenceEngine._call_openai"
             )
+            if result is not None:
+                results.append(result)
         return results
 
     async def _call_anthropic(self, provider: AIProvider, prompt: str) -> list[InferenceResult]:
@@ -286,16 +284,9 @@ class EnhancedInferenceEngine:
 
         results: list[InferenceResult] = []
         for line in data:
-            results.append(
-                InferenceResult(
-                    account_code=line.get("account_code", ""),
-                    account_name=line.get("account_name", ""),
-                    debit_credit=line.get("debit_credit", "debit"),
-                    amount=float(line.get("amount", 0)),
-                    tax_rate=float(line.get("tax_rate", 0)),
-                    tax_type=line.get("tax_type", "non_taxable"),
-                    confidence=float(line.get("confidence", 0)),
-                    reasoning=line.get("reasoning", ""),
-                )
+            result = inference_result_from_line(
+                line, source="EnhancedInferenceEngine._call_anthropic"
             )
+            if result is not None:
+                results.append(result)
         return results
