@@ -7,7 +7,8 @@ AI推論の提案内容・信頼度・適用状況・ユーザー修正差分を
 純粋関数として切り出す。
 """
 import logging
-from decimal import Decimal
+import math
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import select
@@ -29,6 +30,36 @@ CALIBRATION_BINS = 20
 
 
 # --- 純粋関数（DB非依存・テスト可能） ---------------------------------------
+
+def _coerce_confidence(value) -> tuple[float, bool]:
+    """保存済みconfidenceを有限なfloatへ変換し、変換可否を返す。"""
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0, False
+    if not math.isfinite(result):
+        return 0.0, False
+    return result, True
+
+
+def _safe_confidence(value) -> float:
+    """変換不能または非有限なconfidenceを0.0として返す。"""
+    return _coerce_confidence(value)[0]
+
+
+def _decimal_confidence(value) -> Decimal:
+    """集計用の境界比較で使うconfidenceを安全にDecimalへ変換する。"""
+    confidence, convertible = _coerce_confidence(value)
+    if not convertible:
+        return Decimal(0)
+    try:
+        decimal_value = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        decimal_value = Decimal(str(confidence))
+    if not decimal_value.is_finite():
+        return Decimal(0)
+    return decimal_value
+
 
 def confidence_band(confidence: Decimal) -> str:
     """信頼度をバンド（high / medium / low）に分類する。"""
@@ -83,7 +114,7 @@ def compute_accuracy_stats(logs: list[dict]) -> dict:
         }
     applied = sum(1 for rec in logs if rec.get("applied"))
     corrected = sum(1 for rec in logs if rec.get("applied") and rec.get("correction_diff"))
-    avg_conf = sum(float(rec.get("confidence", 0)) for rec in logs) / total
+    avg_conf = sum(_safe_confidence(rec.get("confidence", 0)) for rec in logs) / total
     return {
         "total": total,
         "applied": applied,
@@ -119,12 +150,12 @@ def compute_calibration_stats(logs: list[dict]) -> dict:
     bands: list[dict] = []
     ece = 0.0
     for name, lo, hi in band_specs:
-        rows = [rec for rec in applied if lo <= Decimal(str(rec.get("confidence", 0))) < hi]
+        rows = [rec for rec in applied if lo <= _decimal_confidence(rec.get("confidence", 0)) < hi]
         count = len(rows)
         if count:
             correct = sum(1 for rec in rows if not rec.get("correction_diff"))
             accuracy = correct / count
-            avg_conf = sum(float(rec.get("confidence", 0)) for rec in rows) / count
+            avg_conf = sum(_safe_confidence(rec.get("confidence", 0)) for rec in rows) / count
             gap = abs(avg_conf - accuracy)
             ece += (count / total) * gap
             bands.append({
@@ -161,7 +192,7 @@ def _ece_from_groups(groups: list[list[dict]], total: int) -> tuple[float, float
         if not n:
             continue
         acc = sum(1 for r in rows if _is_correct(r)) / n
-        conf = sum(float(r.get("confidence", 0)) for r in rows) / n
+        conf = sum(_safe_confidence(r.get("confidence", 0)) for r in rows) / n
         ece += (n / total) * abs(conf - acc)
         signed += (n / total) * (conf - acc)
     return ece, signed
@@ -201,13 +232,13 @@ def _fine_grained_calibration(applied: list[dict], bins: int = CALIBRATION_BINS)
     # 等幅ビン（Guo et al. 2017）
     width_groups: list[list[dict]] = [[] for _ in range(bins)]
     for log in applied:
-        conf = float(log.get("confidence", 0))
+        conf = _safe_confidence(log.get("confidence", 0))
         idx = min(int(conf * bins), bins - 1)
         width_groups[idx].append(log)
     ece_binned, signed_gap = _ece_from_groups(width_groups, total)
 
     # 等件数ビン（Nixon et al. 2019）
-    ordered = sorted(applied, key=lambda rec: float(rec.get("confidence", 0)))
+    ordered = sorted(applied, key=lambda rec: _safe_confidence(rec.get("confidence", 0)))
     k = min(bins, total)
     size, remainder = divmod(total, k)
     mass_groups: list[list[dict]] = []
@@ -221,12 +252,12 @@ def _fine_grained_calibration(applied: list[dict], bins: int = CALIBRATION_BINS)
     # 自動コミット閾値の安全性（この領域は人手確認なしで確定されるため最重要）
     at_threshold = [
         rec for rec in applied
-        if Decimal(str(rec.get("confidence", 0))) >= AUTO_COMMIT_THRESHOLD
+        if _decimal_confidence(rec.get("confidence", 0)) >= AUTO_COMMIT_THRESHOLD
     ]
     if at_threshold:
         n = len(at_threshold)
         acc = sum(1 for rec in at_threshold if _is_correct(rec)) / n
-        conf = sum(float(rec.get("confidence", 0)) for rec in at_threshold) / n
+        conf = sum(_safe_confidence(rec.get("confidence", 0)) for rec in at_threshold) / n
         auto_commit = {
             "threshold": float(AUTO_COMMIT_THRESHOLD),
             "count": n,
