@@ -55,6 +55,26 @@ class TestPdfTextExtractor:
         assert entities["dates"] == [expected_date]
 
     @pytest.mark.parametrize(
+        ("text", "expected_amount", "date_fragments"),
+        [
+            ("発行日 2026-04-15 合計 ¥11,000", 11000.0, [2026.0, 4.0, 15.0]),
+            ("Date: 2026.04.15 / Total: 11,000", 11000.0, [2026.04, 4.0, 15.0]),
+            ("2026-04-15 振込 5000円", 5000.0, [2026.0, 4.0, 15.0]),
+        ],
+    )
+    def test_extract_structured_amounts_exclude_hyphen_and_dot_date_fragments(
+        self, monkeypatch, text, expected_amount, date_fragments
+    ):
+        monkeypatch.setattr(PdfTextExtractor, "extract", staticmethod(lambda _b: text))
+
+        entities = PdfTextExtractor.extract_structured(b"%PDF-dummy")
+
+        assert entities["amounts"] == [expected_amount]
+        for fragment in date_fragments:
+            assert fragment not in entities["amounts"]
+        assert entities["dates"] == []
+
+    @pytest.mark.parametrize(
         ("text", "expected_amount"),
         [
             ("金額 5000円", 5000.0),
