@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.csv_input import PdfUploadTooLargeError, read_pdf_upload
 from app.core.database import get_db
 from app.core.deps import CurrentUser, require_permission
 from app.core.rbac import Permission
@@ -153,7 +154,10 @@ async def infer_from_pdf(
     if not ai_engine.is_available:
         raise HTTPException(status_code=503, detail="AI provider not configured")
 
-    file_bytes = await file.read()
+    try:
+        file_bytes = await read_pdf_upload(file)
+    except PdfUploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
 
     if not PdfTextExtractor.is_pdf(file_bytes):
         raise HTTPException(status_code=400, detail="Uploaded file is not a PDF")
