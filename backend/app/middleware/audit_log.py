@@ -6,7 +6,9 @@ import uuid
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
+from app.core import csv_input
 from app.core.database import async_session_factory
+from app.middleware.body_limit import body_exceeds_upload_limit, declared_body_size
 from app.models.models import AuditLog
 
 logger = logging.getLogger(__name__)
@@ -135,12 +137,16 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
         if request.url.path in SKIP_PATHS:
             return await call_next(request)
 
-        body_bytes = await request.body()
+        body_too_large = body_exceeds_upload_limit(request)
+        body_bytes = b""
 
-        async def receive() -> dict:
-            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        if not body_too_large:
+            body_bytes = await request.body()
 
-        request._receive = receive
+            async def receive() -> dict:
+                return {"type": "http.request", "body": body_bytes, "more_body": False}
+
+            request._receive = receive
 
         response = await call_next(request)
 
@@ -148,13 +154,20 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
             return response
 
         try:
-            await self._log(request, response, body_bytes)
+            await self._log(request, response, body_bytes, body_too_large=body_too_large)
         except Exception as e:
             logger.warning("Audit log write failed: %s", e)
 
         return response
 
-    async def _log(self, request: Request, response: Response, body_bytes: bytes) -> None:
+    async def _log(
+        self,
+        request: Request,
+        response: Response,
+        body_bytes: bytes,
+        *,
+        body_too_large: bool = False,
+    ) -> None:
         from app.core.security import decode_token
 
         user_id = None
@@ -179,7 +192,13 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
                 resource_id = parts[-1]
 
         body_text = None
-        if body_bytes and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if body_too_large:
+            declared_size = declared_body_size(request)
+            body_text = (
+                f"[本文未記録: サイズ超過（Content-Length: {declared_size} bytes, "
+                f"上限: {csv_input.MAX_UPLOAD_BYTES} bytes）]"
+            )
+        elif body_bytes and request.method in ("POST", "PUT", "PATCH", "DELETE"):
             with contextlib.suppress(Exception):
                 body_text = redact_sensitive_fields(body_bytes.decode("utf-8", errors="replace"))[:2000]
 
