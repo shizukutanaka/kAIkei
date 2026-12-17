@@ -1,5 +1,3 @@
-import csv
-import io
 import logging
 from datetime import date, datetime
 from decimal import Decimal
@@ -119,7 +117,7 @@ class YayoiAccountingAdapter(ImportAdapter):
 
     def parse_master_csv(self, csv_content: str) -> ImportedMaster:
         """Parse Yayoi account master CSV."""
-        reader = csv.DictReader(io.StringIO(csv_content))
+        reader = csv_dict_reader(csv_content)
         accounts: list[dict[str, Any]] = []
 
         for row in reader:

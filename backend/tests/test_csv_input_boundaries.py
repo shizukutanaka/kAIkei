@@ -93,6 +93,7 @@ def test_rule_table_rejects_file_over_size_limit(tmp_path, monkeypatch):
         (parse_bank_csv_detailed, "取引日,入金額,出金額,残高,摘要,振込人名カナ\n", "2026/04/15,1000,,5000,入金,A\n"),
         (lambda text: GenericCsvAdapter().parse_csv(text), "取引日,伝票番号,借方科目コード,借方科目名,借方金額,貸方科目コード,貸方科目名,貸方金額,摘要\n", "2026/04/15,G-1,1110,現金,5000,4110,売上,5000,摘要\n"),
         (lambda text: YayoiAccountingAdapter().parse_csv(text), "取引日,伝票番号,借方科目コード,借方科目名,借方補助科目,借方金額,貸方科目コード,貸方科目名,貸方補助科目,貸方金額,摘要\n", "2026/04/15,Y-1,1110,現金,,5000,4110,売上,,5000,摘要\n"),
+        (lambda text: YayoiAccountingAdapter().parse_master_csv(text), "科目コード,科目名,科目分類,貸借区分\n", "1110,現金,資産,借方\n"),
         (lambda text: FreeeAccountingAdapter().parse_csv(text), "発生日,取引No,借方勘定科目,借方金額,貸方勘定科目,貸方金額,摘要\n", "2026/04/15,F-1,現金,5000,売上高,5000,摘要\n"),
         (JournalRuleTable.from_csv_text, "account_code,account_name,tax_category\n", "1000,現金,対象外\n"),
     ],
@@ -114,6 +115,7 @@ def test_reachable_csv_parsers_share_the_row_limit(monkeypatch, parse, header, r
         (RevisionImportService.parse_csv, _oversized_field_csv("被保険者整理番号,氏名,支払月,支払基礎日数,通貨支給,固定的賃金変動", ",A,4,30,300000,1")),
         (lambda text: GenericCsvAdapter().parse_csv(text), _oversized_field_csv("取引日,伝票番号", ",G-1")),
         (lambda text: YayoiAccountingAdapter().parse_csv(text), _oversized_field_csv("取引日,伝票番号", ",Y-1")),
+        (lambda text: YayoiAccountingAdapter().parse_master_csv(text), _oversized_field_csv("科目コード,科目名", ",現金")),
         (lambda text: FreeeAccountingAdapter().parse_csv(text), _oversized_field_csv("発生日,取引No", ",F-1")),
         (JournalRuleTable.from_csv_text, _oversized_field_csv("account_code,account_name", ",現金")),
     ],
@@ -121,6 +123,22 @@ def test_reachable_csv_parsers_share_the_row_limit(monkeypatch, parse, header, r
 def test_reachable_parsers_convert_csv_field_errors_to_value_errors(parse, csv_text):
     with pytest.raises(ValueError, match="CSVファイルの形式が不正です"):
         parse(csv_text)
+
+
+def test_yayoi_master_csv_normal_row_shape_is_unchanged():
+    master = YayoiAccountingAdapter().parse_master_csv(
+        "科目コード,科目名,科目分類,貸借区分\n"
+        "1110,現金,資産,借方\n"
+    )
+
+    assert master.accounts == [{
+        "account_code": "1110",
+        "account_name": "現金",
+        "account_type": "資産",
+        "debit_credit": "借方",
+    }]
+    assert master.partners == []
+    assert master.departments == []
 
 
 @pytest_asyncio.fixture
