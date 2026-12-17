@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from app.services.knowledge.base_source import KnowledgeItem, KnowledgeSourceAdapter, SearchQuery
+from app.services.knowledge.base_source import KnowledgeItem, KnowledgeSourceAdapter, SearchQuery, finite_float_or_zero
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ class QiitaSourceAdapter(KnowledgeSourceAdapter):
                         tags=[t["name"] for t in article.get("tags", [])],
                         published_at=datetime.fromisoformat(article["created_at"].replace("Z", "+00:00")) if article.get("created_at") else None,
                         author=article.get("user", {}).get("id", ""),
-                        relevance_score=float(article.get("likes_count", 0)) / 100,
+                        relevance_score=finite_float_or_zero(article.get("likes_count", 0)) / 100,
                         metadata={
                             "likes": article.get("likes_count", 0),
                             "stocks": article.get("stocks_count", 0),

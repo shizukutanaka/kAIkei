@@ -3,7 +3,7 @@ from datetime import datetime
 
 import httpx
 
-from app.services.knowledge.base_source import KnowledgeItem, KnowledgeSourceAdapter, SearchQuery
+from app.services.knowledge.base_source import KnowledgeItem, KnowledgeSourceAdapter, SearchQuery, finite_float_or_zero
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ class GitHubSourceAdapter(KnowledgeSourceAdapter):
                         tags=repo.get("topics", []),
                         published_at=datetime.fromisoformat(repo["updated_at"].replace("Z", "+00:00")) if repo.get("updated_at") else None,
                         author=repo.get("owner", {}).get("login", ""),
-                        relevance_score=float(repo.get("stargazers_count", 0)) / 10000,
+                        relevance_score=finite_float_or_zero(repo.get("stargazers_count", 0)) / 10000,
                         metadata={
                             "stars": repo.get("stargazers_count", 0),
                             "forks": repo.get("forks_count", 0),
