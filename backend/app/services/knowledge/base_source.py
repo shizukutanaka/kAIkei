@@ -1,7 +1,19 @@
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+
+
+def finite_float_or_zero(value: Any) -> float:
+    """有限なfloatに変換できない外部APIの値を0.0へ寄せる。"""
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(result):
+        return 0.0
+    return result
 
 
 @dataclass

@@ -4,7 +4,7 @@ from datetime import datetime
 
 import httpx
 
-from app.services.knowledge.base_source import KnowledgeItem, KnowledgeSourceAdapter, SearchQuery
+from app.services.knowledge.base_source import KnowledgeItem, KnowledgeSourceAdapter, SearchQuery, finite_float_or_zero
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,7 @@ class PaperSourceAdapter(KnowledgeSourceAdapter):
                         tags=paper.get("fieldsOfStudy", []),
                         published_at=pub_date,
                         author=", ".join(authors),
-                        relevance_score=min(float(paper.get("citationCount", 0)) / 100, 1.0),
+                        relevance_score=min(finite_float_or_zero(paper.get("citationCount", 0)) / 100, 1.0),
                         metadata={
                             "year": paper.get("year"),
                             "citation_count": paper.get("citationCount", 0),
