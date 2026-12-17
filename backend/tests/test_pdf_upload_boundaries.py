@@ -181,20 +181,13 @@ async def test_ai_infer_from_pdf_endpoint_still_processes_a_normal_pdf(pdf_uploa
     monkeypatch.setattr(PdfTextExtractor, "is_pdf", staticmethod(lambda _b: True))
     monkeypatch.setattr(
         PdfTextExtractor,
-        "extract_structured",
-        staticmethod(
-            lambda _b: {
-                "raw_text": "請求書 2026年4月15日 合計 ¥11,000",
-                "amounts": [11000.0],
-                "dates": ["2026年4月15日"],
-                "tax_rates": [],
-                "potential_partner_names": ["株式会社テスト"],
-            }
-        ),
+        "extract",
+        staticmethod(lambda _b: "発行日 2026年4月15日 合計 ¥11,000"),
     )
 
     async def infer_with_context(self, request, db, infer_company_id):
         assert str(company_id) == infer_company_id
+        assert request.amount == 11000.0
         return {"status": "ok", "results": [], "description": request.description}
 
     monkeypatch.setattr(EnhancedInferenceEngine, "infer_with_context", infer_with_context)

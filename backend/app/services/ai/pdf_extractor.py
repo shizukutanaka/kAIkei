@@ -116,16 +116,21 @@ class PdfTextExtractor:
 
         import re
 
-        amount_pattern = re.compile(r"[¥￥]?\s*([0-9,]{1,3}(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*円?")
-        for match in amount_pattern.finditer(text):
-            raw = match.group(1).replace(",", "")
-            with contextlib.suppress(ValueError):
-                entities["amounts"].append(float(raw))
-
         date_patterns = [
             re.compile(r"(\d{4})[年/](\d{1,2})[月/](\d{1,2})日?"),
             re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})"),
         ]
+        date_spans = [match.span() for pattern in date_patterns for match in pattern.finditer(text)]
+
+        amount_pattern = re.compile(r"[¥￥]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*円?")
+        for match in amount_pattern.finditer(text):
+            amount_start, amount_end = match.span(1)
+            if any(amount_start < date_end and amount_end > date_start for date_start, date_end in date_spans):
+                continue
+            raw = match.group(1).replace(",", "")
+            with contextlib.suppress(ValueError):
+                entities["amounts"].append(float(raw))
+
         for pattern in date_patterns:
             for match in pattern.finditer(text):
                 entities["dates"].append(match.group(0))
