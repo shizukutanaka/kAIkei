@@ -8,6 +8,7 @@
 
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -146,18 +147,18 @@ def normalize_date_value(value: Any) -> str | None:
 
 
 def normalize_amount_value(value: Any) -> float | None:
-    """金額表現を数値に正規化する。解釈不能・非正値なら None。"""
+    """金額表現を数値に正規化する。解釈不能・非正値・非有限なら None。"""
     if value is None:
         return None
-    if isinstance(value, int | float):
-        amount = float(value)
-    else:
-        cleaned = re.sub(r"[¥￥,円\s]", "", str(value))
-        try:
+    try:
+        if isinstance(value, int | float):
+            amount = float(value)
+        else:
+            cleaned = re.sub(r"[¥￥,円\s]", "", str(value))
             amount = float(cleaned)
-        except ValueError:
-            return None
-    return amount if amount > 0 else None
+    except (OverflowError, ValueError):
+        return None
+    return amount if math.isfinite(amount) and amount > 0 else None
 
 
 def regex_fields_from_entities(entities: dict) -> dict:
@@ -197,9 +198,13 @@ def merge_document_fields(regex_fields: dict, llm_fields: dict) -> dict:
     if llm_used:
         confidence = llm_fields.get("confidence")
         try:
-            merged["confidence"] = min(max(float(confidence), 0.0), 1.0)
-        except (TypeError, ValueError):
+            confidence_value = float(confidence)
+        except (OverflowError, TypeError, ValueError):
+            confidence_value = None
+        if confidence_value is None or not math.isfinite(confidence_value):
             merged["confidence"] = 0.8
+        else:
+            merged["confidence"] = min(max(confidence_value, 0.0), 1.0)
     elif any(merged[k] is not None for k in FIELD_KEYS):
         merged["confidence"] = 0.5
     else:

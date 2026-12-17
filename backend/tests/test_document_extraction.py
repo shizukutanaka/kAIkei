@@ -116,6 +116,17 @@ class TestNormalizeAmountValue:
         assert normalize_amount_value("不明") is None
         assert normalize_amount_value(None) is None
 
+    def test_huge_int_rejected(self):
+        assert normalize_amount_value(10**400) is None
+
+    def test_overflowing_string_rejected(self):
+        assert normalize_amount_value("1e999") is None
+
+    def test_non_finite_floats_rejected(self):
+        assert normalize_amount_value(float("inf")) is None
+        assert normalize_amount_value(float("-inf")) is None
+        assert normalize_amount_value(float("nan")) is None
+
 
 class TestRegexFieldsFromEntities:
     def test_maps_entities(self):
@@ -165,7 +176,17 @@ class TestMergeDocumentFields:
 
     def test_llm_confidence_clamped_and_defaulted(self):
         assert merge_document_fields({}, {"amount": 1, "confidence": 5})["confidence"] == 1.0
+        assert merge_document_fields({}, {"amount": 1, "confidence": -0.5})["confidence"] == 0.0
+        assert merge_document_fields({}, {"amount": 1, "confidence": 0.75})["confidence"] == 0.75
         assert merge_document_fields({}, {"amount": 1})["confidence"] == 0.8
+
+    def test_huge_int_confidence_defaults(self):
+        merged = merge_document_fields({}, {"amount": 1, "confidence": 10**400})
+        assert merged["confidence"] == 0.8
+
+    def test_non_finite_confidence_defaults(self):
+        assert merge_document_fields({}, {"amount": 1, "confidence": "1e999"})["confidence"] == 0.8
+        assert merge_document_fields({}, {"amount": 1, "confidence": float("nan")})["confidence"] == 0.8
 
     def test_llm_date_normalized(self):
         merged = merge_document_fields({}, {"transaction_date": "2026年4月15日", "confidence": 0.9})
