@@ -349,6 +349,45 @@ class BankCsvParseResult:
     skipped: list[SkippedRow]
 
 
+def _duplicate_header_names(fieldnames: list[str]) -> list[str]:
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for name in fieldnames:
+        normalized = name.strip()
+        if normalized in seen:
+            label = normalized or "（空の列名）"
+            if label not in duplicates:
+                duplicates.append(label)
+        else:
+            seen.add(normalized)
+    return duplicates
+
+
+def _reject_duplicate_headers(fieldnames: list[str]) -> None:
+    duplicates = _duplicate_header_names(fieldnames)
+    if duplicates:
+        raise ValueError(
+            "CSVヘッダに重複した列があります: "
+            f"{'、'.join(duplicates)}。"
+            "同じ名前の列のどの値を使うか判断できないため、取り込みを中止しました"
+        )
+
+
+def _cell_has_data(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, list):
+        return any(_cell_has_data(cell) for cell in value)
+    return value != ""
+
+
+def _nonempty_extra_cells(row: dict) -> list[str]:
+    extra_values = row.get(None)
+    if not isinstance(extra_values, list):
+        return []
+    return [value for value in extra_values if value not in (None, "")]
+
+
 def _signed_amount(row: ParsedBankRow) -> Decimal:
     return row.amount if row.direction == "deposit" else -row.amount
 
@@ -405,6 +444,7 @@ def parse_bank_csv_detailed(
 
     csv.Error（1フィールドが131072バイトを超える場合を含むCSV構文エラー）は
     ファイル形式の不正とみなし、理由つきの ValueError に変換して全体を止める。
+    重複ヘッダも同じ列の値を一意に解釈できないため、理由つきで全体を止める。
     巨大フィールドは正当な銀行明細には現れないため「その行だけ読み飛ばす」
     扱いにはしない。
     """
@@ -422,6 +462,7 @@ def _parse_bank_csv_rows(
     if not reader.fieldnames:
         return BankCsvParseResult(rows=[], skipped=[])
 
+    _reject_duplicate_headers(reader.fieldnames)
     headers = {(name or "").strip(): name for name in reader.fieldnames}
 
     def resolve(canonical: str) -> str | None:
@@ -447,8 +488,17 @@ def _parse_bank_csv_rows(
     skipped: list[SkippedRow] = []
 
     for row_number, row in enumerate(reader, start=2):
-        if all(value in (None, "") for value in row.values()):
+        if not any(_cell_has_data(value) for value in row.values()):
             continue  # 末尾の空行など、データでない行は数えない
+
+        extra_cells = _nonempty_extra_cells(row)
+        if extra_cells:
+            skipped.append(SkippedRow(
+                row_number,
+                f"ヘッダより多い非空セルがあります（{len(extra_cells)}件）。"
+                "列ずれまたは破損の可能性があるため、この行を読み飛ばしました",
+            ))
+            continue
 
         txn_date = _parse_date(col(row, "date"))
         if txn_date is None:

@@ -180,6 +180,53 @@ async def test_import_endpoint_reports_duplicates_without_importing_them(api_cli
     assert "既に取り込み済み" in body["skipped"][0]["reason"]
 
 
+async def test_import_endpoint_rejects_duplicate_headers_without_importing(api_client, db_session, seed_company):
+    """重複ヘッダはHTTP経路でも取り込み全体を止め、どの列かを返す。"""
+    from app.core.security import create_access_token
+
+    cid = seed_company["company_id"]
+    csv_text = (
+        "取引日,入金額,残高,残高\n"
+        "2026/04/15,1000,5000,9999\n"
+    )
+    res = await api_client.post(
+        "/api/v1/bank/import-statement",
+        params={"company_id": str(cid)},
+        files={"file": ("bank.csv", csv_text.encode("utf-8"), "text/csv")},
+        headers={"Authorization": f"Bearer {create_access_token(str(seed_company['user_id']))}"},
+    )
+
+    assert res.status_code == 400, res.text
+    assert "重複" in res.json()["detail"]
+    assert "残高" in res.json()["detail"]
+    assert await bank_reconciliation.list_statement_lines(db_session, cid) == []
+
+
+async def test_import_endpoint_reports_nonempty_extra_cells_per_row(api_client, seed_company):
+    """ヘッダを超える非空セルは、その行だけを理由つき skipped で返す。"""
+    from app.core.security import create_access_token
+
+    csv_text = (
+        "取引日,入金額,摘要\n"
+        "2026/04/15,1000,正常1\n"
+        "2026/04/16,2000,列ずれ,unexpected-extra\n"
+        "2026/04/17,3000,正常2\n"
+    )
+    res = await api_client.post(
+        "/api/v1/bank/import-statement",
+        params={"company_id": str(seed_company["company_id"])},
+        files={"file": ("bank.csv", csv_text.encode("utf-8"), "text/csv")},
+        headers={"Authorization": f"Bearer {create_access_token(str(seed_company['user_id']))}"},
+    )
+
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["imported"] == 2
+    assert len(body["skipped"]) == 1
+    assert body["skipped"][0]["row_number"] == 3
+    assert "ヘッダより多い非空セル" in body["skipped"][0]["reason"]
+
+
 async def test_import_endpoint_rejects_rows_over_configured_limit(api_client, seed_company, monkeypatch):
     """銀行CSVでもレコード数上限はHTTP 400として返る（テストでは上限だけ縮める）。"""
     from app.core import csv_input

@@ -182,6 +182,72 @@ class TestColumnVariations:
         assert len(rows) == 1
 
 
+class TestStructureValidation:
+    def test_duplicate_headers_reject_the_whole_import_with_the_column_names(self):
+        import pytest
+
+        csv_text = (
+            "取引日,入金額,残高,残高\n"
+            "2026/04/15,1000,5000,9999\n"
+        )
+        with pytest.raises(ValueError) as exc_info:
+            parse_bank_csv_detailed(csv_text)
+
+        message = str(exc_info.value)
+        assert "重複" in message
+        assert "残高" in message
+
+    def test_duplicate_headers_after_stripping_whitespace_are_rejected(self):
+        import pytest
+
+        csv_text = (
+            "取引日,入金額,残高, 残高\n"
+            "2026/04/15,1000,5000,9999\n"
+        )
+        with pytest.raises(ValueError, match="残高"):
+            parse_bank_csv_detailed(csv_text)
+
+    def test_duplicate_empty_headers_are_rejected(self):
+        import pytest
+
+        csv_text = (
+            "取引日,入金額,,\n"
+            "2026/04/15,1000,5000,9999\n"
+        )
+        with pytest.raises(ValueError) as exc_info:
+            parse_bank_csv_detailed(csv_text)
+
+        assert "（空の列名）" in str(exc_info.value)
+
+    def test_nonempty_cells_beyond_the_header_are_reported_for_that_row_only(self):
+        csv_text = (
+            "取引日,入金額,摘要\n"
+            "2026/04/15,1000,正常1\n"
+            "2026/04/16,2000,列ずれ,unexpected-extra\n"
+            "2026/04/17,3000,正常2\n"
+        )
+
+        result = parse_bank_csv_detailed(csv_text)
+
+        assert [row.row_number for row in result.rows] == [2, 4]
+        assert len(result.skipped) == 1
+        assert result.skipped[0].row_number == 3
+        assert "ヘッダより多い非空セル" in result.skipped[0].reason
+
+    def test_empty_cells_beyond_the_header_remain_accepted(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000,,5000,入金,テスト,\n")
+
+        assert result.skipped == []
+        assert len(result.rows) == 1
+        assert result.rows[0].amount == Decimal("1000")
+
+    def test_blank_line_with_only_empty_extra_cells_is_ignored(self):
+        result = parse_bank_csv_detailed(HEADER + "2026/04/15,1000,,5000,入金,テスト\n,,,,,,\n")
+
+        assert len(result.rows) == 1
+        assert result.skipped == []
+
+
 class TestImportKeys:
     def test_identical_rows_in_one_file_get_distinct_keys(self):
         csv_text = HEADER + (
