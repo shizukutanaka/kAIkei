@@ -349,6 +349,50 @@ class BankCsvParseResult:
     skipped: list[SkippedRow]
 
 
+def _signed_amount(row: ParsedBankRow) -> Decimal:
+    return row.amount if row.direction == "deposit" else -row.amount
+
+
+def _balance_chain_mismatches(rows: list[ParsedBankRow]) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
+    mismatches: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
+    for index in range(1, len(rows)):
+        previous = rows[index - 1]
+        current = rows[index]
+        if previous.balance is None or current.balance is None:
+            continue
+        expected_if_next = previous.balance + _signed_amount(current)
+        expected_if_previous = previous.balance - _signed_amount(previous)
+        if current.balance not in (expected_if_next, expected_if_previous):
+            mismatches[index] = (expected_if_next, expected_if_previous, current.balance)
+    return mismatches
+
+
+def _drop_balance_chain_mismatches(
+    rows: list[ParsedBankRow],
+    skipped: list[SkippedRow],
+) -> list[ParsedBankRow]:
+    """残高の連鎖が前行の直後・直前のどちらでも成立しない行を理由つきで外す。"""
+    mismatches = _balance_chain_mismatches(rows)
+    if not mismatches:
+        return rows
+
+    retained: list[ParsedBankRow] = []
+    for index, row in enumerate(rows):
+        expectations = mismatches.get(index)
+        if expectations is None:
+            retained.append(row)
+            continue
+        expected_if_next, expected_if_previous, actual = expectations
+        skipped.append(SkippedRow(
+            row.row_number,
+            "残高検算が一致しません"
+            f"（前行の直後なら {format(expected_if_next, 'f')}、直前なら {format(expected_if_previous, 'f')}、"
+            f"CSVの残高: {format(actual, 'f')}）。"
+            "取り込み漏れまたは残高の誤りがないか確認してください",
+        ))
+    return retained
+
+
 def parse_bank_csv_detailed(
     csv_text: str,
     column_map: dict[str, str] | None = None,
@@ -485,6 +529,7 @@ def _parse_bank_csv_rows(
             counterparty_name=counterparty,
             row_number=row_number,
         ))
+    rows = _drop_balance_chain_mismatches(rows, skipped)
     return BankCsvParseResult(rows=rows, skipped=skipped)
 
 

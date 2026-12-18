@@ -254,3 +254,45 @@ class TestStorageBoundaries:
 
         assert result.skipped == []
         assert result.rows[0].balance == Decimal("0")
+
+    def test_balance_chain_mismatch_is_reported_in_ascending_order(self):
+        result = parse_bank_csv_detailed(HEADER + (
+            "2026/04/15,1000,,5000,入金,A\n"
+            "2026/04/16,,300,9999,出金,B\n"
+        ))
+
+        assert [row.row_number for row in result.rows] == [2]
+        assert len(result.skipped) == 1
+        assert result.skipped[0].row_number == 3
+        assert "残高検算" in result.skipped[0].reason
+
+    def test_balance_chain_detects_a_missing_transaction(self):
+        result = parse_bank_csv_detailed(HEADER + (
+            "2026/04/15,1000,,5000,入金,A\n"
+            "2026/04/17,1000,,7000,入金,C\n"
+        ))
+
+        assert [row.row_number for row in result.rows] == [2]
+        assert len(result.skipped) == 1
+        assert result.skipped[0].row_number == 3
+        assert "取り込み漏れ" in result.skipped[0].reason
+
+    def test_balance_chain_mismatch_is_reported_in_descending_order(self):
+        result = parse_bank_csv_detailed(HEADER + (
+            "2026/04/16,,300,4700,出金,B\n"
+            "2026/04/15,1000,,9999,入金,A\n"
+        ))
+
+        assert [row.row_number for row in result.rows] == [2]
+        assert len(result.skipped) == 1
+        assert result.skipped[0].row_number == 3
+        assert "残高検算" in result.skipped[0].reason
+
+    def test_valid_descending_balance_chain_is_accepted(self):
+        result = parse_bank_csv_detailed(HEADER + (
+            "2026/04/16,,300,4700,出金,B\n"
+            "2026/04/15,1000,,5000,入金,A\n"
+        ))
+
+        assert result.skipped == []
+        assert [row.row_number for row in result.rows] == [2, 3]

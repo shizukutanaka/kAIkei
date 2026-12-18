@@ -109,7 +109,7 @@ async def test_overlapping_csv_imports_only_new_rows(db_session, seed_company):
     )
     overlap_csv = header + (
         "2026/04/16,,2200,2800,消耗品,\n"
-        "2026/04/17,,3300,500,交通費,\n"
+        "2026/04/17,,2300,500,交通費,\n"
     )
 
     first_lines, _ = await bank_reconciliation.import_statement_detailed(db_session, tid, cid, first_csv)
