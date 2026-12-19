@@ -39,6 +39,51 @@ def test_csv_rows_over_limit_are_rejected():
         list(reader)
 
 
+@pytest.mark.parametrize(
+    ("header", "duplicate_label"),
+    [
+        ("取引日,借方金額,借方金額,貸方金額", "借方金額"),
+        ("取引日,借方金額, 借方金額,貸方金額", "借方金額"),
+        ("取引日,,", "（空の列名）"),
+    ],
+)
+def test_duplicate_csv_headers_are_rejected_when_iterating_without_fieldnames(header, duplicate_label):
+    reader = csv_dict_reader(header + "\n2026/04/15,1000,9999,1000\n")
+
+    with pytest.raises(ValueError) as exc_info:
+        list(reader)
+
+    message = str(exc_info.value)
+    assert "重複" in message
+    assert duplicate_label in message
+    assert "どの値を使うか判断できない" in message
+
+
+def test_duplicate_csv_headers_are_rejected_when_fieldnames_are_accessed():
+    reader = csv_dict_reader("取引日,残高,残高\n2026/04/15,5000,9999\n")
+
+    with pytest.raises(ValueError) as exc_info:
+        _ = reader.fieldnames
+
+    message = str(exc_info.value)
+    assert "重複" in message
+    assert "残高" in message
+
+
+def test_generic_csv_adapter_propagates_duplicate_headers_instead_of_overwriting_values():
+    csv_text = "取引日,借方金額,借方金額,貸方金額\n2026/04/15,1000,9999,1000\n"
+
+    with pytest.raises(ValueError, match="重複"):
+        GenericCsvAdapter().parse_csv(csv_text)
+
+
+def test_csv_without_duplicate_headers_and_with_trailing_blank_lines_is_unchanged():
+    reader = csv_dict_reader("a,b\n1,2\n\n\n")
+
+    assert reader.fieldnames == ["a", "b"]
+    assert list(reader) == [{"a": "1", "b": "2"}]
+
+
 def test_csv_text_size_counts_utf8_bytes_not_character_count():
     validate_csv_text_size("あ" * 10, max_bytes=30)
     with pytest.raises(csv_input.CsvUploadTooLargeError, match="50MB|上限"):

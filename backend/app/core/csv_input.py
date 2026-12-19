@@ -101,6 +101,31 @@ def _format_error(error: csv.Error) -> ValueError:
     return ValueError(f"CSVファイルの形式が不正です: {error}")
 
 
+def _duplicate_header_names(fieldnames: list[str]) -> list[str]:
+    seen: set[str] = set()
+    duplicate_keys: set[str] = set()
+    duplicates: list[str] = []
+    for name in fieldnames:
+        normalized = name.strip()
+        if normalized in seen:
+            if normalized not in duplicate_keys:
+                duplicate_keys.add(normalized)
+                duplicates.append(normalized or "（空の列名）")
+        else:
+            seen.add(normalized)
+    return duplicates
+
+
+def _reject_duplicate_headers(fieldnames: list[str]) -> None:
+    duplicates = _duplicate_header_names(fieldnames)
+    if duplicates:
+        raise ValueError(
+            "CSVヘッダに重複した列があります: "
+            f"{'、'.join(duplicates)}。"
+            "同じ名前の列のどの値を使うか判断できないため、取り込みを中止しました"
+        )
+
+
 class BoundedCsvDictReader:
     """行数上限と csv.Error 変換を備えた DictReader。
 
@@ -121,18 +146,28 @@ class BoundedCsvDictReader:
         self._reader = csv.DictReader(StringIO(csv_text))
         self._max_rows = MAX_CSV_ROWS if max_rows is None else max_rows
         self._rows_read = 0
+        self._fieldnames_validated = False
+
+    def _validated_fieldnames(self) -> list[str] | None:
+        try:
+            fieldnames = self._reader.fieldnames
+        except csv.Error as e:
+            raise _format_error(e) from e
+        if not self._fieldnames_validated:
+            if fieldnames is not None:
+                _reject_duplicate_headers(fieldnames)
+            self._fieldnames_validated = True
+        return fieldnames
 
     @property
     def fieldnames(self) -> list[str] | None:
-        try:
-            return self._reader.fieldnames
-        except csv.Error as e:
-            raise _format_error(e) from e
+        return self._validated_fieldnames()
 
     def __iter__(self):
         return self
 
     def __next__(self) -> dict[str | None, str | None]:
+        self._validated_fieldnames()
         try:
             row = next(self._reader)
         except csv.Error as e:
