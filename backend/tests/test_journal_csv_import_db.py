@@ -169,6 +169,31 @@ async def test_the_imported_amounts_reach_the_trial_balance(api, books):
     assert Decimal(rows["4000"]["credit_total"]) == Decimal("160000")
 
 
+async def test_headers_with_surrounding_whitespace_are_imported(api, books):
+    """前後空白つきヘッダでも、正規化した列名と行データのキーがずれないこと。"""
+    res = await _import(api, books, content=(
+        " 取引日 ,借方勘目,貸方勘目,摘要, 金額 \n"
+        "2026-06-15,現金,売上,空白ヘッダ,1000\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 1, body
+    assert body["errors"] == [], body
+
+
+async def test_duplicate_headers_after_whitespace_normalization_are_rejected(api, books):
+    """空白を除くと同じになるヘッダは、列を取り違えないよう取り込み全体を止める。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要, 金額 ,金額\n"
+        "2026-06-15,現金,売上,重複ヘッダ,1000,1000\n"
+    ))
+
+    assert res.status_code == 400, res.text
+    assert "重複" in res.json()["detail"]
+    assert "金額" in res.json()["detail"]
+
+
 async def test_an_unknown_account_is_reported_not_silently_skipped(api, books):
     """存在しない科目名は行ごとにエラーとして返ること。"""
     res = await _import(api, books, content=(

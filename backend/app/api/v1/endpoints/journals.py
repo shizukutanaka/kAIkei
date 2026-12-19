@@ -763,29 +763,30 @@ async def import_journals_csv(
     reader = csv_dict_reader(text)
     try:
         # Normalize header names (strip whitespace, handle variations)
-        fieldnames = [f.strip() for f in reader.fieldnames or []]
+        fieldnames = reader.fieldnames or []
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
     # Map common header variations
     header_map = {}
-    for fn in fieldnames:
+    for raw_fn in fieldnames:
+        fn = raw_fn.strip()
         fn_lower = fn.lower().replace(" ", "")
         if fn_lower in ("取引日", "日付", "date", "取引no"):
             if fn_lower != "取引no":
-                header_map["date"] = fn
+                header_map["date"] = raw_fn
         elif fn_lower in ("借方勘目", "借方科目", "debitaccount"):
-            header_map["debit_account"] = fn
+            header_map["debit_account"] = raw_fn
         elif fn_lower in ("借方補助勘目", "借方補助科目", "debitsub"):
-            header_map["debit_sub"] = fn
+            header_map["debit_sub"] = raw_fn
         elif fn_lower in ("貸方勘目", "貸方科目", "creditaccount"):
-            header_map["credit_account"] = fn
+            header_map["credit_account"] = raw_fn
         elif fn_lower in ("貸方補助勘目", "貸方補助科目", "creditsub"):
-            header_map["credit_sub"] = fn
+            header_map["credit_sub"] = raw_fn
         elif fn_lower in ("摘要", "備考", "summary", "description"):
-            header_map["summary"] = fn
+            header_map["summary"] = raw_fn
         elif fn_lower in ("金額", "amount"):
-            header_map["amount"] = fn
+            header_map["amount"] = raw_fn
 
     required = ["date", "debit_account", "credit_account", "amount"]
     missing = [r for r in required if r not in header_map]
