@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from app.core.csv_input import csv_dict_reader
+from app.core.csv_input import csv_dict_reader, nonempty_extra_cells
 from app.services.integrations.base_adapter import (
     ImportAdapter,
     ImportedJournal,
@@ -73,6 +73,16 @@ class GenericCsvAdapter(ImportAdapter):
         self._parse_errors: list[dict[str, Any]] = []
 
         for row_number, row in enumerate(reader, start=2):
+            extra_cells = nonempty_extra_cells(row)
+            if extra_cells:
+                reason = (
+                    f"ヘッダより多い非空セルがあります（{len(extra_cells)}件）。"
+                    "列ずれまたは破損の可能性があるため、この行を読み飛ばしました"
+                )
+                logger.warning("Skipping generic CSV row %s: %s", row_number, reason)
+                self._parse_errors.append({"row": row_number, "errors": [reason]})
+                continue
+
             try:
                 date_str = row.get(mapping["transaction_date"], "")
                 txn_date = datetime.strptime(date_str, self._date_format).date()

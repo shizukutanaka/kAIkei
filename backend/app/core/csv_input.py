@@ -190,6 +190,14 @@ def csv_dict_reader(
     return BoundedCsvDictReader(csv_text, max_rows=max_rows, max_text_bytes=max_text_bytes)
 
 
+def nonempty_extra_cells(row: dict) -> list[str]:
+    """DictReader がヘッダ外の余分セルへ集めた値のうち、非空のものを返す。"""
+    extra_values = row.get(None)
+    if not isinstance(extra_values, list):
+        return []
+    return [value for value in extra_values if value not in (None, "")]
+
+
 def numeric_15_4_boundary_error(label: str, value: Decimal) -> str | None:
     """numeric(15,4)へ入らない／丸めが起きる値を理由へ変える。"""
     if abs(value) >= Decimal("100000000000"):
