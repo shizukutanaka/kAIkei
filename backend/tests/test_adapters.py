@@ -141,6 +141,44 @@ class TestGenericCsvAdapter:
         assert len(result["error_details"]) == 1
         assert "貸借不一致" in result["error_details"][0]["errors"][0]
 
+    def test_nonempty_extra_cells_are_not_imported_silently(self):
+        csv_text = (
+            "取引日,伝票番号,借方科目コード,借方科目名,借方金額,貸方科目コード,貸方科目名,貸方金額,摘要,税区分,部門\n"
+            "2026/04/15,BAD-EXTRA,1110,現金,5000,4110,売上,5000,余分なセル,1,営業部,9999\n"
+            "2026/04/16,GEN-002,1120,預金,10000,4110,売上,10000,正常行,1,営業部\n"
+        )
+        adapter = GenericCsvAdapter()
+
+        journals = adapter.parse_csv(csv_text)
+
+        assert [journal.journal_number for journal in journals] == ["GEN-002"]
+        errors = adapter.get_parse_errors()
+        assert len(errors) == 1
+        assert errors[0]["row"] == 2
+        assert "ヘッダより多い非空セル" in errors[0]["errors"][0]
+
+    def test_trailing_empty_extra_cells_keep_existing_import_behavior(self):
+        csv_text = (
+            "取引日,伝票番号,借方科目コード,借方科目名,借方金額,貸方科目コード,貸方科目名,貸方金額,摘要,税区分,部門\n"
+            "2026/04/15,GEN-001,1110,現金,5000,4110,売上,5000,末尾空セル,1,営業部,\n"
+        )
+        adapter = GenericCsvAdapter()
+
+        journals = adapter.parse_csv(csv_text)
+
+        assert len(journals) == 1
+        assert journals[0].journal_number == "GEN-001"
+        assert adapter.get_parse_errors() == []
+
+    def test_normal_row_is_unchanged_by_extra_cell_guard(self):
+        adapter = GenericCsvAdapter()
+
+        journals = adapter.parse_csv(SAMPLE_GENERIC_CSV)
+
+        assert len(journals) == 2
+        assert journals[0].journal_number == "GEN-001"
+        assert adapter.get_parse_errors() == []
+
     def test_software_info(self):
         adapter = GenericCsvAdapter()
         assert adapter.software_code == "generic_csv"
