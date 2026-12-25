@@ -3,6 +3,19 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from app.core.csv_input import nonempty_extra_cells
+
+
+def extra_cells_rejection_reason(row: dict) -> str | None:
+    """ヘッダ外の余分セルに非空値がある行を拒否する理由を返す。"""
+    extra_cells = nonempty_extra_cells(row)
+    if not extra_cells:
+        return None
+    return (
+        f"ヘッダより多い非空セルがあります（{len(extra_cells)}件）。"
+        "列ずれまたは破損の可能性があるため、この行を読み飛ばしました"
+    )
+
 
 @dataclass
 class ImportedJournal:

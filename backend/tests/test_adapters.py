@@ -110,6 +110,34 @@ class TestYayoiAdapter:
         journals = adapter.parse_csv("取引日,伝票番号,借方科目コード\n")
         assert len(journals) == 0
 
+    def test_nonempty_extra_cells_are_not_imported_silently(self):
+        csv_text = (
+            "取引日,伝票番号,借方科目コード,借方科目名,借方補助科目,借方金額,貸方科目コード,貸方科目名,貸方補助科目,貸方金額,摘要,税区分,部門\n"
+            "2026/04/15,Y-BAD,1110,現金,,5000,4110,売上,,5000,余分なセル,1,営業部,9999\n"
+            "2026/04/16,Y-000002,1120,預金,,10000,4110,売上,,10000,正常行,1,営業部\n"
+        )
+        adapter = YayoiAccountingAdapter()
+
+        journals = adapter.parse_csv(csv_text)
+
+        assert [journal.journal_number for journal in journals] == ["Y-000002"]
+        errors = adapter.get_parse_errors()
+        assert len(errors) == 1
+        assert errors[0]["row"] == 2
+        assert "ヘッダより多い非空セル" in errors[0]["errors"][0]
+
+    def test_trailing_empty_extra_cells_keep_existing_import_behavior(self):
+        csv_text = (
+            "取引日,伝票番号,借方科目コード,借方科目名,借方補助科目,借方金額,貸方科目コード,貸方科目名,貸方補助科目,貸方金額,摘要,税区分,部門\n"
+            "2026/04/15,Y-000001,1110,現金,,5000,4110,売上,,5000,末尾空セル,1,営業部,\n"
+        )
+        adapter = YayoiAccountingAdapter()
+
+        journals = adapter.parse_csv(csv_text)
+
+        assert [journal.journal_number for journal in journals] == ["Y-000001"]
+        assert adapter.get_parse_errors() == []
+
 
 class TestGenericCsvAdapter:
     def test_parse_csv(self):
@@ -244,6 +272,34 @@ class TestFreeeCsvImport:
         assert result["total"] == 2
         assert result["valid"] == 2
         assert result["is_valid"] is True
+
+    def test_nonempty_extra_cells_are_not_imported_silently(self):
+        csv_text = (
+            "発生日,取引No,借方勘定科目,借方金額,借方税区分,貸方勘定科目,貸方金額,貸方税区分,摘要\n"
+            "2026/04/15,F-BAD,現金,5000,対象外,売上高,5000,課税売上10%,余分なセル,9999\n"
+            "2026/04/16,F-002,普通預金,10000,対象外,売上高,10000,課税売上10%,正常行\n"
+        )
+        adapter = FreeeAccountingAdapter()
+
+        journals = adapter.parse_csv(csv_text)
+
+        assert [journal.journal_number for journal in journals] == ["F-002"]
+        errors = adapter.get_parse_errors()
+        assert len(errors) == 1
+        assert errors[0]["row"] == 2
+        assert "ヘッダより多い非空セル" in errors[0]["errors"][0]
+
+    def test_trailing_empty_extra_cells_keep_existing_import_behavior(self):
+        csv_text = (
+            "発生日,取引No,借方勘定科目,借方金額,借方税区分,貸方勘定科目,貸方金額,貸方税区分,摘要\n"
+            "2026/04/15,F-001,現金,5000,対象外,売上高,5000,課税売上10%,末尾空セル,\n"
+        )
+        adapter = FreeeAccountingAdapter()
+
+        journals = adapter.parse_csv(csv_text)
+
+        assert [journal.journal_number for journal in journals] == ["F-001"]
+        assert adapter.get_parse_errors() == []
 
 
 class TestFreeeApiImport:

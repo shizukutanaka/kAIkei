@@ -8,6 +8,7 @@ from app.services.integrations.base_adapter import (
     ImportAdapter,
     ImportedJournal,
     ImportedMaster,
+    extra_cells_rejection_reason,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,12 @@ class YayoiAccountingAdapter(ImportAdapter):
         self._parse_errors: list[dict[str, Any]] = []
 
         for row_number, row in enumerate(reader, start=2):
+            extra_cells_reason = extra_cells_rejection_reason(row)
+            if extra_cells_reason:
+                logger.warning("Skipping %s CSV row %s: %s", self.software_code, row_number, extra_cells_reason)
+                self._parse_errors.append({"row": row_number, "errors": [extra_cells_reason]})
+                continue
+
             try:
                 txn_date = datetime.strptime(row.get("取引日", ""), "%Y/%m/%d").date()
                 journal_number = row.get("伝票番号", "")
