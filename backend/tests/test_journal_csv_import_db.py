@@ -318,6 +318,33 @@ async def test_rows_over_configured_limit_return_400(api, books, monkeypatch):
     assert "行数が上限" in res.json()["detail"]
 
 
+async def test_nonempty_extra_cells_are_reported_not_imported(api, books):
+    """ヘッダより多い非空セルがある行は、黙って取り込まず行エラーで返る。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,余分なセル,1000,9999\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 0, body
+    assert len(body["errors"]) == 1, body
+    assert "ヘッダより多い非空セル" in body["errors"][0]
+
+
+async def test_trailing_empty_extra_cells_keep_existing_import_behavior(api, books):
+    """末尾の空セルだけなら、従来どおり取り込む（余分な非空データではない）。"""
+    res = await _import(api, books, content=(
+        "取引日,借方勘目,貸方勘目,摘要,金額\n"
+        "2026-06-15,現金,売上,末尾空セル,1000,\n"
+    ))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["imported"] == 1, body
+    assert body["errors"] == [], body
+
+
 async def test_amount_with_more_than_four_decimal_places_is_reported_not_rounded(api, books):
     """仕訳金額は numeric(15,4)。小数5桁以上を通すとDBで黙って丸められる。"""
     res = await _import(api, books, content=(

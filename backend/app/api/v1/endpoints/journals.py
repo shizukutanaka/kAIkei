@@ -14,6 +14,7 @@ from app.core.csv_input import (
     CsvUploadTooLargeError,
     csv_dict_reader,
     decode_csv_bytes,
+    nonempty_extra_cells,
     numeric_15_4_boundary_error,
     read_csv_upload,
 )
@@ -815,6 +816,13 @@ async def import_journals_csv(
     try:
         for i, row in enumerate(reader, start=2):  # row 1 is header
             total_rows += 1
+            extra_cells = nonempty_extra_cells(row)
+            if extra_cells:
+                errors.append(
+                    f"行{i}: ヘッダより多い非空セルがあります（{len(extra_cells)}件）。"
+                    "列ずれまたは破損の可能性があるため、この行を読み飛ばしました"
+                )
+                continue
             try:
                 raw_date_value = row.get(header_map["date"])
                 debit_value = row.get(header_map["debit_account"])
